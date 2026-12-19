@@ -1,0 +1,38 @@
+# Windows builds and debug files
+*.exe
+*.dll
+*.pdb
+*.obj
+*.lib
+*.exp
+*.ilk
+*.bak
+*.staged
+dist/
+.zig-cache/
+zig-out/
+
+# Local credentials, recordings and diagnostics
+*.dat
+*.pcm
+*.wav
+*.mp3
+*.m4a
+*.log
+*.dmp
+*.tmp
+.env*
+service.json*
+*.pem
+*.key
+*.pfx
+*apikey*.txt
+*api-key*.txt
+key.txt
+
+# Local editor and OS files
+.vs/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,550 @@
+use super::*;
+use std::{
+    mem::{size_of, zeroed},
+    time::{Duration, Instant},
+};
+use voice_core::editor::Effect;
+use windows::Win32::{System::Com::*, UI::Accessibility::*};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HWND},
+    System::Threading::*,
+    UI::{Controls::EM_GETLIMITTEXT, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Target {
+    window: usize,
+    focus: usize,
+    pid: u32,
+}
+impl Target {
+    pub fn current() -> Option<Self> {
+        unsafe {
+            #[cfg(test)]
+            if !GetFocus().is_null() {
+                // Native fixture owns its own thread's edit, never the user's window.
+                let focus = GetFocus() as usize;
+                return Some(Self {
+                    window: focus,
+                    focus,
+                    pid: std::process::id(),
+                });
+            }
+            let window = GetForegroundWindow();
+            let mut info = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..zeroed()
+            };
+            let mut pid = 0;
+            if window.is_null()
+                || GetWindowThreadProcessId(window, &mut pid) == 0
+                || GetGUIThreadInfo(0, &mut info) == 0
+                || info.hwndFocus.is_null()
+            {
+                return None;
+            }
+            Some(Self {
+                window: window as usize,
+                focus: info.hwndFocus as usize,
+                pid,
+            })
+        }
+    }
+    fn name(self) -> Option<String> {
+        unsafe {
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, self.pid);
+            if p.is_null() {
+                return None;
+            }
+            let mut buf = [0u16; 2048];
+            let mut n = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut n);
+            CloseHandle(p);
+            if ok == 0 {
+                return None;
+            }
+            Some(
+                String::from_utf16(&buf[..n as usize])
+                    .ok()?
+                    .rsplit('\\')
+                    .next()?
+                    .to_ascii_lowercase(),
+            )
+        }
+    }
+}
+struct Automation {
+    client: IUIAutomation,
+    element: IUIAutomationElement,
+    pattern: IUIAutomationTextPattern,
+}
+impl Automation {
+    unsafe fn open(t: Target, name: &str) -> Option<Self> {
+        let client: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let element = client.GetFocusedElement().ok()?;
+        let kind = element.CurrentControlType().ok()?;
+        if element.CurrentProcessId().ok()? as u32 != t.pid {
+            return None;
+        }
+        let rune = name == "opencode-desktop.exe";
+        if rune {
+            if kind != UIA_ComboBoxControlTypeId
+                || element.CurrentAutomationId().ok()? != "prompt"
+                || element.CurrentFrameworkId().ok()? != "Rune"
+                || element.CurrentIsOffscreen().ok()?.as_bool()
+            {
+                return None;
+            }
+        } else if kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId {
+            return None;
+        }
+        match element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            Ok(v) => {
+                if v.CurrentIsReadOnly().ok()?.as_bool() {
+                    return None;
+                }
+            }
+            Err(_) if rune => return None,
+            _ => {}
+        }
+        let pattern = element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+        Some(Self {
+            client,
+            element,
+            pattern,
+        })
+    }
+    unsafe fn current(&self) -> Option<bool> {
+        let e = self.client.GetFocusedElement().ok()?;
+        Some(
+            self.client
+                .CompareElements(&self.element, &e)
+                .ok()?
+                .as_bool()
+                && e.CurrentHasKeyboardFocus().ok()?.as_bool()
+                && e.CurrentIsEnabled().ok()?.as_bool()
+                && !e.CurrentIsPassword().ok()?.as_bool(),
+        )
+    }
+    unsafe fn read(&self) -> Option<Snapshot> {
+        if !self.current()? {
+            return None;
+        }
+        let doc = self.pattern.DocumentRange().ok()?;
+        let sels = self.pattern.GetSelection().ok()?;
+        if sels.Length().ok()? != 1 {
+            return None;
+        }
+        let sel = sels.GetElement(0).ok()?;
+        let body = doc.GetText(60001).ok()?.as_wide().to_vec();
+        let selected = sel.GetText(60001).ok()?;
+        doc.MoveEndpointByRange(
+            TextPatternRangeEndpoint_End,
+            &sel,
+            TextPatternRangeEndpoint_Start,
+        )
+        .ok()?;
+        let prefix = doc.GetText(60001).ok()?;
+        let start = prefix.len();
+        let end = start + selected.len();
+        if !body.starts_with(prefix.as_wide()) || body.get(start..end)? != selected.as_wide() {
+            return None;
+        }
+        Some((body, start, end))
+    }
+    unsafe fn select(&self, body: &[u16], start: usize, end: usize) -> Option<()> {
+        let doc = self.pattern.DocumentRange().ok()?;
+        if doc.GetText(60001).ok()?.as_wide() != body {
+            return None;
+        }
+        doc.MoveEndpointByRange(
+            TextPatternRangeEndpoint_End,
+            &doc,
+            TextPatternRangeEndpoint_Start,
+        )
+        .ok()?;
+        for (endpoint, pos) in [
+            (TextPatternRangeEndpoint_End, end),
+            (TextPatternRangeEndpoint_Start, start),
+        ] {
+            let count = String::from_utf16(body.get(..pos)?).ok()?.chars().count() as i32;
+            if count > 0
+                && doc
+                    .MoveEndpointByUnit(endpoint, TextUnit_Character, count)
+                    .ok()?
+                    != count
+            {
+                return None;
+            }
+        }
+        if doc.GetText(60001).ok()?.as_wide() != body.get(start..end)? || !self.current()? {
+            return None;
+        }
+        doc.Select().ok()
+    }
+}
+
+type Snapshot = (Vec<u16>, usize, usize);
+
+// UI Automation reads the document and selection in separate calls. A write
+// can land between them, producing a transiently inconsistent snapshot.
+// Retry observations only; never replay a selection or a keystroke.
+fn confirm(
+    text: &[u16],
+    positions: &[(usize, usize)],
+    mut observe: impl FnMut() -> Option<Option<Snapshot>>,
+    mut retry: impl FnMut() -> bool,
+) -> Option<(usize, usize)> {
+    loop {
+        // Outer None means we lost the target; inner None means the same
+        // control has not published a coherent text/selection pair yet.
+        if let Some((body, start, end)) = observe()? {
+            if body == text && positions.contains(&(start, end)) {
+                return Some((start, end));
+            }
+        }
+        if !retry() {
+            return None;
+        }
+    }
+}
+
+pub struct Field {
+    target: Target,
+    automation: Option<Automation>,
+    rich: bool,
+    before: Vec<u16>,
+    after: Vec<u16>,
+    owned: String,
+}
+impl Field {
+    pub fn bind(target: Target) -> Result<Self> {
+        let err = "请点进可编辑的输入框，再开始口述";
+        let name = target.name().ok_or(err)?;
+        if matches!(name.as_str(), "windowsterminal.exe" | "conhost.exe") {
+            return Err(err);
+        }
+        let mut buf = [0u16; 128];
+        let len = unsafe { GetClassNameW(target.focus as HWND, buf.as_mut_ptr(), 128) };
+        let class = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+        let native = matches!(
+            class.as_str(),
+            "edit" | "richedit20w" | "richedit50w" | "richeditd2dpt" | "richeditd2d"
+        ) && name != "opencode-desktop.exe";
+        let automation = if native {
+            None
+        } else {
+            Some(unsafe { Automation::open(target, &name) }.ok_or(err)?)
+        };
+        let mut f = Self {
+            target,
+            automation,
+            rich: class.starts_with("richedit"),
+            before: vec![],
+            after: vec![],
+            owned: String::new(),
+        };
+        let (body, i, j) = f.read().ok_or(err)?;
+        if i != j || String::from_utf16(&body[..i]).is_err() {
+            return Err("请先取消选区");
+        }
+        f.before = body[..i].to_vec();
+        f.after = body[i..].to_vec();
+        Ok(f)
+    }
+    pub fn current(&self) -> bool {
+        if Target::current() != Some(self.target) {
+            return false;
+        }
+        unsafe {
+            if let Some(a) = &self.automation {
+                return a.current() == Some(true);
+            }
+            let style = GetWindowLongW(self.target.focus as HWND, GWL_STYLE);
+            style != 0 && style & (ES_PASSWORD | ES_READONLY | ES_NUMBER | WS_DISABLED as i32) == 0
+        }
+    }
+    unsafe fn send(&self, msg: u32, w: usize, l: isize) -> Option<usize> {
+        if !self.current() {
+            return None;
+        }
+        let mut result = 0;
+        (SendMessageTimeoutW(
+            self.target.focus as HWND,
+            msg,
+            w,
+            l,
+            SMTO_ABORTIFHUNG,
+            400,
+            &mut result,
+        ) != 0)
+            .then_some(result)
+    }
+    fn read(&self) -> Option<Snapshot> {
+        if Target::current() != Some(self.target) {
+            return None;
+        }
+        let (body, i, j) = unsafe {
+            if let Some(a) = &self.automation {
+                a.read()?
+            } else {
+                let len = self.send(WM_GETTEXTLENGTH, 0, 0)?;
+                if len > 60000 {
+                    return None;
+                }
+                let mut buf = vec![0u16; len + 2];
+                if self.send(WM_GETTEXT, buf.len(), buf.as_mut_ptr() as isize)? != len {
+                    return None;
+                }
+                buf.truncate(len);
+                if self.rich && buf.iter().any(|c| matches!(c, 10 | 13)) {
+                    return None;
+                }
+                let sel = self.send(0xb0, 0, 0)?;
+                (buf, sel & 65535, (sel >> 16) & 65535)
+            }
+        };
+        if body.len() > 60000
+            || body.contains(&0)
+            || i > j
+            || j > body.len()
+            || String::from_utf16(&body).is_err()
+        {
+            return None;
+        }
+        Some((body, i, j))
+    }
+    fn wait(
+        &self,
+        text: &[u16],
+        positions: &[(usize, usize)],
+        millis: u64,
+    ) -> Option<(usize, usize)> {
+        let deadline = Instant::now() + Duration::from_millis(millis);
+        confirm(
+            text,
+            positions,
+            || {
+                let snapshot = self.read();
+                self.current().then_some(snapshot)
+            },
+            || {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(12));
+                true
+            },
+        )
+    }
+    fn select(&self, body: &[u16], i: usize, j: usize) -> Option<()> {
+        unsafe {
+            if let Some(a) = &self.automation {
+                a.select(body, i, j)?
+            } else {
+                self.send(0xb1, i, j as isize)?;
+            }
+        }
+        self.wait(body, &[(i, j)], 550)?;
+        Some(())
+    }
+    fn sync(&mut self, next: &str) -> Result<()> {
+        let old: Vec<_> = self.owned.encode_utf16().collect();
+        let new: Vec<_> = next.encode_utf16().collect();
+        let base = self.before.len();
+        let expected = [&self.before[..], &old, &self.after].concat();
+        let result = [&self.before[..], &new, &self.after].concat();
+        if result.len() > 60000 {
+            return Err("输入框文字过长，已停止");
+        }
+        if self.automation.is_none() && !self.rich && result.len() > expected.len() {
+            let limit =
+                unsafe { self.send(EM_GETLIMITTEXT, 0, 0) }.ok_or("无法确认输入框长度限制")?;
+            if limit > 0 && result.len() > limit {
+                return Err("本次写入会超过输入框字数上限，已停止");
+            }
+        }
+        let caret = base + old.len();
+        self.wait(&expected, &[(caret, caret)], 100)
+            .ok_or("写入前无法确认正文或光标位置")?;
+        let (left, right) = diff(&self.owned, next);
+        let (i, j) = (base + left, caret - right);
+        let replacement = &new[left..new.len() - right];
+        if i != caret || j != caret {
+            self.select(&expected, i, j).ok_or("无法选中待修改的文字")?
+        }
+        self.wait(&expected, &[(i, j)], 100)
+            .ok_or("写入前无法确认选区")?;
+        unsafe {
+            if self.automation.is_none() {
+                let mut data = replacement.to_vec();
+                data.push(0);
+                self.send(0xc2, 1, data.as_ptr() as isize)
+                    .ok_or("输入框未确认写入，请核对最后一句")?;
+            } else {
+                if [16, 17, 18, 91, 92]
+                    .iter()
+                    .any(|&k| GetAsyncKeyState(k) < 0)
+                {
+                    return Err("检测到快捷键按下，已停止写入");
+                }
+                let mut events = Vec::new();
+                let mut key = |vk, scan, flags| {
+                    for up in [0, KEYEVENTF_KEYUP] {
+                        events.push(INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: vk,
+                                    wScan: scan,
+                                    dwFlags: flags | up,
+                                    ..zeroed()
+                                },
+                            },
+                        })
+                    }
+                };
+                if replacement.is_empty() {
+                    if i == j {
+                        return Err("没有可安全删除的选区");
+                    }
+                    key(VK_BACK, 0, 0)
+                } else {
+                    for &c in replacement {
+                        key(0, c, KEYEVENTF_UNICODE)
+                    }
+                }
+                if !self.current()
+                    || SendInput(
+                        events.len() as u32,
+                        events.as_ptr(),
+                        size_of::<INPUT>() as i32,
+                    ) != events.len() as u32
+                {
+                    return Err("键盘输入未完成，请核对最后一句");
+                }
+            }
+        }
+        let pos = i + replacement.len();
+        let end = base + new.len();
+        // Some controls restore the end of the dictated span themselves
+        // after a mid-sentence correction. Both positions require exact text.
+        let Some((actual, _)) = self.wait(&result, &[(pos, pos), (end, end)], 550) else {
+            // Diagnose only. The host may have consumed part of SendInput;
+            // repeating it could duplicate text or overwrite a user edit.
+            if let Some((body, x, y)) = self.read() {
+                if body == result {
+                    return Err("文字已写入，但未能确认光标位置，已停止");
+                }
+                if x == y
+                    && (i + 1..pos).contains(&x)
+                    && body.get(..x) == result.get(..x)
+                    && body.get(x..) == result.get(pos..)
+                {
+                    return Err("输入框只接收了部分文字，请核对最后一句");
+                }
+            }
+            return Err("写入后未能确认正文和光标，请核对最后一句");
+        };
+        if actual != end {
+            self.select(&result, end, end)
+                .ok_or("已改写，但未能将光标移回口述末尾")?
+        }
+        self.owned = next.into();
+        Ok(())
+    }
+    pub fn apply(&mut self, e: &Effect) -> Result<()> {
+        match e {
+            Effect::ReplaceOwned { text } => self.sync(text),
+            _ => Err("输入框不支持此操作"),
+        }
+    }
+}
+fn diff(old: &str, new: &str) -> (usize, usize) {
+    let left = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let right = old.chars().skip(left).collect::<String>();
+    let suffix = right
+        .chars()
+        .rev()
+        .zip(new.chars().rev().take(new.chars().count() - left))
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf16())
+        .sum();
+    (old.chars().take(left).map(char::len_utf16).sum(), suffix)
+}
+#[test]
+fn delayed_self_write() {
+    let body: Vec<_> = "前🙂周五开会。后".encode_utf16().collect();
+    let mut updates = [
+        None,
+        Some(("前🙂周".encode_utf16().collect(), 4, 4)),
+        Some((body.clone(), 3, 5)),
+        Some((body.clone(), 8, 8)),
+    ]
+    .into_iter();
+    assert_eq!(
+        confirm(&body, &[(5, 5), (8, 8)], || updates.next(), || true),
+        Some((8, 8))
+    );
+    assert_eq!(
+        confirm(
+            &body,
+            &[(5, 5), (8, 8)],
+            || Some(Some((body.clone(), 5, 5))),
+            || false
+        ),
+        Some((5, 5))
+    );
+}
+#[test]
+fn never_accept_unrelated_edits_or_lost_focus() {
+    let body = vec![1, 2, 3, 4];
+    for snapshot in [
+        None,
+        Some((vec![1, 2, 0, 4], 3, 3)),
+        Some((body.clone(), 2, 2)),
+        Some((body.clone(), 2, 3)),
+    ] {
+        assert_eq!(
+            confirm(&body, &[(3, 3)], || Some(snapshot.clone()), || false),
+            None
+        );
+    }
+    assert_eq!(
+        confirm(
+            &body,
+            &[(3, 3)],
+            || None,
+            || panic!("must stop on focus loss")
+        ),
+        None
+    );
+}
+#[test]
+fn utf16_diff() {
+    assert_eq!(diff("🙂悉尼。", "🙂堪培拉。"), (2, 1));
+    assert_eq!(diff("三点", "三点开会"), (2, 0))
+}
+#[test]
+#[ignore = "writes and clears only an already focused empty OpenCode prompt"]
+fn opencode() {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() }
+    let mut f = Field::bind(Target::current().unwrap()).unwrap();
+    assert_eq!(f.target.name().as_deref(), Some("opencode-desktop.exe"));
+    assert!(f.before.is_empty() && f.after.is_empty());
+    for text in [
+        "首都是悉尼。周三出发。",
+        "首都是堪培拉。周三出发。",
+        "首都是悉尼。周三出发。",
+        "",
+    ] {
+        f.sync(text).unwrap()
+    }
+    drop(f);
+    unsafe { CoUninitialize() }
+}

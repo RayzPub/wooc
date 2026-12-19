@@ -1,0 +1,27 @@
+name: macOS
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+      - run: |
+          clang -fobjc-arc -Wall -framework AppKit -framework ApplicationServices macos/field_test.m -o target/field_test
+          target/field_test
+      - run: bash macos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wooc-macos
+          path: rust/dist/wooc-macos-*.zip
+          if-no-files-found: error

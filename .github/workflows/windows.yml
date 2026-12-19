@@ -1,0 +1,16 @@
+name: Windows
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo +stable fmt --manifest-path rust/Cargo.toml --check
+      - run: cargo +stable test --manifest-path rust/Cargo.toml --locked
+      - run: cargo +stable build --manifest-path rust/Cargo.toml --bin DesktopVoice --release --locked
