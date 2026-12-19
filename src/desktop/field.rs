@@ -77,12 +77,41 @@ struct Automation {
     client: IUIAutomation,
     element: IUIAutomationElement,
     pattern: IUIAutomationTextPattern,
+    browser: bool,
+}
+fn chromium(name: &str) -> bool {
+    matches!(
+        name,
+        "chrome.exe" | "msedge.exe" | "brave.exe" | "vivaldi.exe" | "opera.exe"
+    )
 }
 impl Automation {
     unsafe fn open(t: Target, name: &str) -> Option<Self> {
         let client: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        let element = client.GetFocusedElement().ok()?;
+        let browser = chromium(name);
+        // Chromium publishes the web accessibility tree asynchronously on first use.
+        let mut element = client.GetFocusedElement().ok();
+        if browser {
+            for _ in 0..12 {
+                if let Some(e) = &element {
+                    if e.CurrentIsPassword().is_ok_and(|p| p.as_bool()) {
+                        return None;
+                    }
+                    if e.CurrentControlType().is_ok_and(|kind| {
+                        kind == UIA_EditControlTypeId || kind == UIA_GroupControlTypeId
+                    }) {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(30));
+                if Target::current() != Some(t) {
+                    return None;
+                }
+                element = client.GetFocusedElement().ok();
+            }
+        }
+        let element = element?;
         let kind = element.CurrentControlType().ok()?;
         if element.CurrentProcessId().ok()? as u32 != t.pid {
             return None;
@@ -96,7 +125,17 @@ impl Automation {
             {
                 return None;
             }
-        } else if kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId {
+        } else if browser && kind == UIA_GroupControlTypeId {
+            if !element
+                .CurrentAriaProperties()
+                .ok()?
+                .to_string()
+                .split(';')
+                .any(|a| a == "multiline=true")
+            {
+                return None;
+            }
+        } else if kind != UIA_EditControlTypeId && (browser || kind != UIA_DocumentControlTypeId) {
             return None;
         }
         match element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
@@ -113,6 +152,7 @@ impl Automation {
             client,
             element,
             pattern,
+            browser,
         })
     }
     unsafe fn current(&self) -> Option<bool> {
@@ -132,12 +172,64 @@ impl Automation {
             return None;
         }
         let doc = self.pattern.DocumentRange().ok()?;
+        if self.browser
+            && bool::try_from(&doc.GetAttributeValue(UIA_IsReadOnlyAttributeId).ok()?).ok()?
+        {
+            return None;
+        }
         let sels = self.pattern.GetSelection().ok()?;
         if sels.Length().ok()? != 1 {
             return None;
         }
         let sel = sels.GetElement(0).ok()?;
         let body = doc.GetText(60001).ok()?.as_wide().to_vec();
+        if self.browser && !body.is_empty() {
+            // Empty controls can expose their accessible label in TextPattern.
+            // Require a second source for the empty value and a collapsed caret.
+            let value = match self
+                .element
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            {
+                Ok(v) => {
+                    if v.CurrentIsReadOnly().ok()?.as_bool() {
+                        return None;
+                    }
+                    v.CurrentValue().ok()?
+                }
+                Err(_) => self
+                    .element
+                    .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                        UIA_LegacyIAccessiblePatternId,
+                    )
+                    .ok()?
+                    .CurrentValue()
+                    .ok()?,
+            };
+            let empty_line =
+                body == [10] && self.element.CurrentControlType().ok()? == UIA_GroupControlTypeId;
+            if value.is_empty()
+                && (empty_line
+                    || self
+                        .element
+                        .CurrentName()
+                        .ok()?
+                        .as_wide()
+                        .starts_with(&body))
+            {
+                if sel
+                    .CompareEndpoints(
+                        TextPatternRangeEndpoint_Start,
+                        &sel,
+                        TextPatternRangeEndpoint_End,
+                    )
+                    .ok()?
+                    != 0
+                {
+                    return None;
+                }
+                return Some((vec![], 0, 0));
+            }
+        }
         let selected = sel.GetText(60001).ok()?;
         doc.MoveEndpointByRange(
             TextPatternRangeEndpoint_End,
@@ -529,6 +621,49 @@ fn never_accept_unrelated_edits_or_lost_focus() {
 fn utf16_diff() {
     assert_eq!(diff("🙂悉尼。", "🙂堪培拉。"), (2, 1));
     assert_eq!(diff("三点", "三点开会"), (2, 0))
+}
+#[test]
+#[ignore = "requires focused tests/browser.html in a dedicated Chrome or Edge window"]
+fn browser_fixture() {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() }
+    let t = Target::current().unwrap();
+    assert!(matches!(
+        t.name().as_deref(),
+        Some("chrome.exe" | "msedge.exe")
+    ));
+    let mut title = [0u16; 256];
+    let len = unsafe { GetWindowTextW(t.window as HWND, title.as_mut_ptr(), 256) };
+    assert!(String::from_utf16_lossy(&title[..len as usize]).contains("wooc browser fixture"));
+    unsafe {
+        let bound = Field::bind(t);
+        let client: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let e = client.GetFocusedElement().unwrap();
+        let name = e.CurrentName().unwrap().to_string();
+        if matches!(name.as_str(), "wooc-test-secret" | "wooc-test-locked") {
+            assert!(bound.is_err());
+        } else {
+            assert!(matches!(
+                name.as_str(),
+                "wooc-test-plain" | "wooc-test-multi" | "wooc-test-rich" | "wooc-test-existing"
+            ));
+            let mut f = bound.unwrap();
+            assert!(client
+                .CompareElements(&e, &f.automation.as_ref().unwrap().element)
+                .unwrap()
+                .as_bool());
+            if name == "wooc-test-existing" {
+                assert_eq!(f.before, ['前' as u16]);
+                assert_eq!(f.after, ['后' as u16]);
+            } else {
+                assert!(f.before.is_empty() && f.after.is_empty());
+            }
+            for text in ["周三开会。", "周五开会。", "周五开会。请准时。", ""] {
+                f.sync(text).unwrap();
+            }
+        }
+    }
+    unsafe { CoUninitialize() }
 }
 #[test]
 #[ignore = "writes and clears only an already focused empty OpenCode prompt"]

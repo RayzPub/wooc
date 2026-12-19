@@ -7,12 +7,12 @@
     <key>CFBundleName</key><string>wooc</string>
     <key>CFBundleDisplayName</key><string>wooc</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>CFBundleShortVersionString</key><string>0.3.1</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>LSUIElement</key><true/>
     <key>LSMultipleInstancesProhibited</key><true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>点击悬浮球后，wooc 将录音发往 OpenAI，用于语音输入、改写和问答。</string>
+    <string>wooc 在你开始口述后使用麦克风，将语音和本轮文字发送给 OpenAI，用于听写、改写和问答。点击波形可停止录音。</string>
 </dict>
 </plist>

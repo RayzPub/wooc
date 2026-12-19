@@ -7,11 +7,11 @@
 在 Windows x64 使用 Rust stable。默认检查不需要 API Key。请勿批量运行被忽略的测试，其中部分会影响前台输入框、访问设备或产生费用。
 
 ```powershell
-cargo fmt --manifest-path rust/Cargo.toml --check
-cargo test --manifest-path rust/Cargo.toml --locked
+cargo fmt --check
+cargo test --locked
 ```
 
-涉及编辑、协议或输入控件的修改，请参考 [Rust 构建说明](rust/README.md)。提交依赖变更时一并检查 `rust/Cargo.lock`。
+涉及编辑、协议或输入控件的修改，请参考 [技术架构与测试](docs/architecture.md)。提交依赖变更时一并检查 `Cargo.lock`。
 
 ## 提交变更前
 

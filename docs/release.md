@@ -1,17 +1,22 @@
-# wooc 公开与发布清单
+# wooc 版本发布清单
 
-产品名为 **wooc**，Windows 程序名仍为 `DesktopVoice.exe`。简述：Windows 语音输入与改写工具，支持在当前输入框里口述、改口和撤销。`voice-core` 是 Rust 库名，版本号以 `rust/Cargo.toml` 为准。
+每次发布从同一提交构建各平台安装包。只发布已完成验收的平台，并在发布说明中标明 Windows 预览版和 macOS 实验版的验证范围。
 
-## 首次公开源码前
+## 版本与文档
 
-- [ ] 核实名称与仓库地址可用性，确认源码、界面图标和截图的公开授权。现有 [MIT 许可证](../LICENSE) 署名为 `TailVoiceBridge contributors`，保留上游声明，核实新增代码的版权归属。
-- [ ] 确定维护者与私密安全报告渠道，在托管平台启用后更新 [SECURITY.md](../SECURITY.md)。
-- [ ] 用 `git status --short -uall` 逐项检查文件。首次暂存后用 `git diff --cached --stat` 和 `git diff --cached --check` 复核，另做密钥扫描和截图人工检查。排除本机路径、用户数据、录音、密钥、调试文件和二进制产物。
-- [ ] 在干净 Windows x64 环境复现[构建和测试](../README.md#构建和测试)，核对默认模型权限、收费提示、单次时长限制与实际行为。
+- [ ] 核对 [Cargo.toml](../Cargo.toml)、[Cargo.lock](../Cargo.lock) 和 [Info.plist](../macos/Info.plist) 的版本，递增 macOS 构建号。发布标签使用 `v<版本号>`。
+- [ ] 对照[使用说明](../README.md)检查默认模型、费用提示和会话限制。设置界面有变化时，用 `settings_preview` 测试的模拟数据更新 [Windows 设置截图](settings.png)，检查截图中没有真实密钥和用户信息。
+- [ ] 检查 `git status --short -uall`、`git diff --cached --check` 和待发布文件，排除凭据、录音、日志、调试文件及历史构建。
 
-## 分发二进制前
+## 构建与验收
 
-- [ ] 根据实际链接内容收集许可证全文和版权声明，随包分发。用 `cargo metadata --manifest-path rust/Cargo.toml --locked --format-version 1` 核对依赖，特别留意 `unicode-ident` 的 Unicode-3.0 要求；同时检查标准库和工具链运行时。
-- [ ] 核对版本、更新说明、已知限制和回退步骤。预览包只放单文件应用、许可证和发布文档。
-- [ ] 手动验证密钥保存与删除、麦克风停止、焦点切换、撤销、取消与结束不发送。真实 API 测试需单独确认费用。
-- [ ] 在干净机器试运行最终压缩包，公布 SHA-256 校验值和签名状态。
+- [ ] 确认 [Windows](../.github/workflows/windows.yml) 和 [macOS](../.github/workflows/macos.yml) 工作流对应本次提交。默认测试不访问麦克风或云端；[可选测试](architecture.md#windows-可选测试)按项执行，真实 API 调用会产生费用。
+- [ ] Windows x64：按[根目录构建步骤](../README.md#构建和测试)生成 `target/release/DesktopVoice.exe`。用 Chrome 和 Edge 打开[本地测试页](../tests/browser.html)，验证输入、改写、保留光标两侧原文，以及拒绝密码框和只读框。
+- [ ] macOS：按[构建和验收说明](macos.md)检查 `dist/wooc-macos-<架构>.zip`、签名、麦克风和输入权限。分别记录 Apple Silicon 和 Intel 的实测情况。
+- [ ] 手动检查密钥保存与删除、播放开关、停顿倒计时、改口和撤销。切换焦点应停止写入，结束口述不得发送消息，立即断开应取消下一轮预约。
+
+## 分发
+
+- [ ] 核实源码、图标和截图的分发授权，保留 [MIT 许可证](../LICENSE) 中的上游署名。用 `cargo metadata --locked --format-version 1` 核对依赖、标准库和工具链运行时，随包附上所需许可和版权声明。
+- [ ] 在干净环境解压并启动最终包，验证升级和回退。记录文件名、系统版本、架构、SHA-256 和签名或公证状态。
+- [ ] 在 [GitHub Releases](https://github.com/RayzPub/wooc/releases) 核对标签指向的提交、附件和校验值，写明主要变化、已知限制、回退方式及[安全报告渠道](../SECURITY.md)。

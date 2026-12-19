@@ -52,5 +52,20 @@ int main(void) {
         f.autoformat = YES;
         assert(![f replace:@"新"]);
         assert(f.writes == 5);
+
+        FakeField *next = [[FakeField alloc] initWithSnapshot:@"前📝后" caret:3];
+        next.value = next.expected;
+        next.caret = next.owned;
+        assert([next replace:@"周五"]);
+        next.caret = NSMakeRange(3, 0);
+        assert(![next beginNextRound]);
+        next.caret = NSMakeRange(5, 0);
+        next.value = @"前📝周六后";
+        assert(![next beginNextRound]);
+        next.value = next.expected;
+        assert([next beginNextRound]);
+        assert([next replace:@"上午"]);
+        assert([next replace:@"下午"]);
+        assert([next.value isEqualToString:@"前📝周五下午后"]);
     }
 }

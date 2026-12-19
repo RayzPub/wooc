@@ -22,7 +22,6 @@ pub enum Control {
 }
 pub enum Update {
     Ready,
-    #[cfg(windows)]
     Stopped,
     Level(i32),
     Status(String),

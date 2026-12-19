@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>wooc browser fixture</title>
+<style>input,textarea,div{display:block;margin:20px;border:1px solid;width:80%;min-height:2em}</style>
+<input id="plain" aria-label="wooc-test-plain">
+<textarea id="multi" aria-label="wooc-test-multi"></textarea>
+<div id="rich" contenteditable="true" aria-label="wooc-test-rich"></div>
+<input id="secret" type="password" aria-label="wooc-test-secret">
+<input id="locked" readonly aria-label="wooc-test-locked">
+<input id="existing" value="前后" aria-label="wooc-test-existing">
+<script>
+const field = document.getElementById(location.hash.slice(1)) || document.querySelector('input');
+field.focus();
+if (field.id === 'existing') field.setSelectionRange(1, 1);
+</script>

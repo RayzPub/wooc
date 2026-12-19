@@ -9,6 +9,7 @@
 *.bak
 *.staged
 dist/
+/target/
 .zig-cache/
 zig-out/
 

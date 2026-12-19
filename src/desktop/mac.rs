@@ -48,6 +48,7 @@ pub fn run() {
 #[derive(Default)]
 struct Mac {
     checked: Cell<Option<Instant>>,
+    recording: bool,
 }
 impl Host for Mac {
     fn current(&self) -> bool {
@@ -80,11 +81,16 @@ impl Host for Mac {
         if !unsafe { dv_mic_start() } {
             return Err("无法启动麦克风，请检查录音设备");
         }
+        self.recording = true;
         self.notify(Update::Ready);
         Ok(())
     }
     fn stop(&mut self) {
-        unsafe { dv_mic_stop() }
+        if self.recording {
+            unsafe { dv_mic_stop() }
+            self.recording = false;
+            self.notify(Update::Stopped);
+        }
     }
     fn frame(&mut self) -> Result<Option<Vec<u8>>> {
         let mut pcm = vec![0; 1920];
@@ -100,6 +106,7 @@ impl Host for Mac {
             Update::Level(n) => (2, n, String::new()),
             Update::Status(s) => (3, 0, s),
             Update::Closed(s) => (4, 0, s),
+            Update::Stopped => (5, 0, String::new()),
         };
         let text = CString::new(text).unwrap_or_default();
         unsafe { dv_event(kind, level, text.as_ptr()) }

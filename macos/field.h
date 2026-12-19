@@ -13,10 +13,23 @@ static BOOL settable(AXUIElementRef element, CFStringRef name) {
     return AXUIElementIsAttributeSettable(element, name, &ok) == kAXErrorSuccess && ok;
 }
 
-static id focused(void) {
-    AXUIElementRef system = AXUIElementCreateSystemWide();
-    id field = attribute(system, kAXFocusedUIElementAttribute);
-    CFRelease(system);
+static BOOL supportsScopedControl(void) {
+    return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){27,3,0}];
+}
+
+static id focused(pid_t expectedPID) {
+    // With per-app grants, address only the foreground application.
+    AXUIElementRef root;
+    if (supportsScopedControl()) {
+        pid_t pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+        if (pid <= 0 || pid == getpid() || (expectedPID && pid != expectedPID)) return nil;
+        root = AXUIElementCreateApplication(pid);
+    } else {
+        root = AXUIElementCreateSystemWide();
+    }
+    if (!root) return nil;
+    id field = attribute(root, kAXFocusedUIElementAttribute);
+    CFRelease(root);
     if (!field || CFGetTypeID((__bridge CFTypeRef)field) != AXUIElementGetTypeID()) return nil;
     return field;
 }
@@ -28,6 +41,7 @@ static id focused(void) {
 @property NSRange owned;
 @property pid_t pid;
 - (BOOL)matches:(NSRange)selection;
+- (BOOL)beginNextRound;
 - (BOOL)replace:(NSString *)text;
 @end
 
@@ -43,7 +57,7 @@ static id focused(void) {
 
 - (instancetype)init {
     if (!(self = [super init])) return nil;
-    _target = focused();
+    _target = focused(0);
     AXUIElementRef field = (__bridge AXUIElementRef)_target;
     if (!field || AXUIElementGetPid(field, &_pid) != kAXErrorSuccess) return nil;
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:_pid];
@@ -76,7 +90,7 @@ static id focused(void) {
 - (BOOL)matches:(NSRange)selection {
     AXUIElementRef field = (__bridge AXUIElementRef)_target;
     NSRange actual;
-    id active = focused();
+    id active = focused(_pid);
     if (!active || !CFEqual(field, (__bridge CFTypeRef)active)) return NO;
     id value = attribute(field, kAXValueAttribute);
     return [value isKindOfClass:NSString.class] &&
@@ -86,6 +100,13 @@ static id focused(void) {
         NSMaxRange(selection) <= _expected.length &&
         [self selection:&actual] && NSEqualRanges(actual, selection) &&
         [_expected isEqualToString:value];
+}
+
+- (BOOL)beginNextRound {
+    NSRange caret = NSMakeRange(NSMaxRange(_owned), 0);
+    if (![self matches:caret]) return NO;
+    _owned = caret;
+    return YES;
 }
 
 - (BOOL)selectOwned {

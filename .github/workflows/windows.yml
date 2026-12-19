@@ -11,6 +11,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: cargo +stable fmt --manifest-path rust/Cargo.toml --check
-      - run: cargo +stable test --manifest-path rust/Cargo.toml --locked
-      - run: cargo +stable build --manifest-path rust/Cargo.toml --bin DesktopVoice --release --locked
+      - run: cargo +stable fmt --check
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --bin DesktopVoice --release --locked

@@ -351,6 +351,8 @@ fn settings_preview() {
             },
         );
         assert_eq!((value(h, 5), value(h, 6), value(h, 7)), (23, 8, 90));
+        // Render the documented defaults after testing custom slider values.
+        load_sliders(h, &Config::default());
         let checkbox = GetDlgItem(h, 4);
         SendMessageW(checkbox, BM_SETCHECK, 1, 0);
         assert_eq!(SendMessageW(checkbox, BM_GETCHECK, 0, 0), 1);
