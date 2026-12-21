@@ -5,6 +5,7 @@
     <key>CFBundleExecutable</key><string>wooc</string>
     <key>CFBundleIdentifier</key><string>org.wooc.macos</string>
     <key>CFBundleName</key><string>wooc</string>
+    <key>CFBundleIconFile</key><string>wooc.icns</string>
     <key>CFBundleDisplayName</key><string>wooc</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>5</string>

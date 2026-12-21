@@ -156,6 +156,7 @@ pub fn run() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
+            hIcon: LoadIconW(instance, 1 as *const u16),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: class.as_ptr(),
             hbrBackground: (COLOR_WINDOW + 1) as HBRUSH,

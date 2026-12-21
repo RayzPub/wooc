@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+<defs>
+<linearGradient id="ba" x1="0" y1="0" x2=".28" y2="1">
+<stop offset="0" stop-color="#535967"/>
+<stop offset="0.5" stop-color="#252935"/>
+<stop offset="1" stop-color="#101119"/>
+</linearGradient>
+<linearGradient id="ea" x1="0" y1="0" x2=".28" y2="1">
+<stop offset="0" stop-color="#ffffff"/>
+<stop offset="0.5" stop-color="#f2ffff"/>
+<stop offset="1" stop-color="#93eafa"/>
+</linearGradient>
+<filter id="ga" x="-100%" y="-100%" width="300%" height="300%">
+<feGaussianBlur stdDeviation="7"/>
+</filter>
+</defs>
+<rect width="200" height="200" rx="46" fill="url(#ba)"/>
+<path fill="white" opacity=".055" d="M1 86V51Q1 1 51 1H149Q199 1 199 51V61Q97 42 1 86"/>
+<g opacity=".52" filter="url(#ga)">
+<rect x="64" y="68.5" width="24" height="63" rx="12" fill="#66e6ff"/>
+<rect x="112" y="68.5" width="24" height="63" rx="12" fill="#66e6ff"/>
+</g>
+<rect x="64" y="68.5" width="24" height="63" rx="12" fill="url(#ea)"/>
+<rect x="112" y="68.5" width="24" height="63" rx="12" fill="url(#ea)"/>
+<rect x="1" y="1" width="198" height="198" rx="45" stroke="#fff" stroke-opacity=".23" stroke-width="2" fill="none"/>
+</svg>

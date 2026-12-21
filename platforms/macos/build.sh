@@ -6,7 +6,8 @@ export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 export CARGO_TARGET_DIR="$PWD/target"
 cargo build --release --locked --bin wooc
 app="dist/macos/wooc.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp platforms/macos/wooc.icns "$app/Contents/Resources/"
 plutil -lint platforms/macos/Info.plist
 cp platforms/macos/Info.plist "$app/Contents/"
 install -m 755 target/release/wooc "$app/Contents/MacOS/"

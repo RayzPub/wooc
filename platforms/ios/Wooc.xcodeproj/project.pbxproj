@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		CE4E160D25BF4E8AB367BCB1 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CE4E160D25BF4E8AB367BCB0 /* Assets.xcassets */; };
 		0F38B30759ADBBAFE79BA3FA /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7DC0799AC5F9B58C332436F4 /* Foundation.framework */; };
 		115B85E5A702B6F1AEBBC909 /* Keyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100BC165709E764885777354 /* Keyboard.swift */; };
 		115B85E5A702B6F1AEBBC910 /* VoiceWave.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100BC165709E764885777360 /* VoiceWave.swift */; };
@@ -53,6 +54,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		CE4E160D25BF4E8AB367BCB0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = src/app/Assets.xcassets; sourceTree = "<group>"; };
 		100BC165709E764885777354 /* Keyboard.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/keyboard/Keyboard.swift; sourceTree = "<group>"; };
 		100BC165709E764885777360 /* VoiceWave.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/keyboard/VoiceWave.swift; sourceTree = "<group>"; };
 		100BC165709E764885777361 /* DemoKeyboard.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/keyboard/DemoKeyboard.swift; sourceTree = "<group>"; };
@@ -122,6 +124,7 @@
 				991497F31D454B2A0498EE06 /* Products */,
 				10D96AD0EF625EA785BF1E73 /* Frameworks */,
 				31C5D7444EDEA19936F59BA6 /* App.swift */,
+				CE4E160D25BF4E8AB367BCB0 /* Assets.xcassets */,
 				6EC0D244644CBDEBC617E85F /* Wooc.plist */,
 				100BC165709E764885777354 /* Keyboard.swift */,
 				100BC165709E764885777360 /* VoiceWave.swift */,
@@ -250,6 +253,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				CE4E160D25BF4E8AB367BCB1 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -428,7 +432,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				INFOPLIST_FILE = src/app/Wooc.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -498,7 +501,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				INFOPLIST_FILE = src/app/Wooc.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;

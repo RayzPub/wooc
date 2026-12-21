@@ -699,6 +699,7 @@ name = "voice-core"
 version = "0.3.1"
 dependencies = [
  "base64",
+ "find-msvc-tools",
  "futures-util",
  "serde",
  "serde_json",
