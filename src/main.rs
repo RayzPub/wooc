@@ -7,5 +7,5 @@ fn main() {
 }
 #[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
-    eprintln!("DesktopVoice requires Windows or macOS.")
+    eprintln!("wooc requires Windows or macOS.")
 }

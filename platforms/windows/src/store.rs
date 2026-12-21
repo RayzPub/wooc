@@ -13,7 +13,7 @@ use windows_sys::Win32::{
 fn path(scope: &str) -> Result<PathBuf> {
     let root = std::env::var_os("LOCALAPPDATA").ok_or("无法定位本地设置")?;
     Ok(PathBuf::from(root)
-        .join("DesktopVoice")
+        .join("wooc")
         .join(format!("{:x}.dat", Sha256::digest(scope.as_bytes()))))
 }
 fn crypt(mut bytes: Vec<u8>, decrypt: bool) -> Result<Vec<u8>> {

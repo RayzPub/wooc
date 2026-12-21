@@ -11,8 +11,8 @@
 ## 构建与验收
 
 - [ ] 确认 [Windows](../.github/workflows/windows.yml) 和 [macOS](../.github/workflows/macos.yml) 工作流对应本次提交。默认测试不访问麦克风或云端；[可选测试](architecture.md#windows-可选测试)按项执行，真实 API 调用会产生费用。
-- [ ] Windows x64：按[根目录构建步骤](../README.md#构建和测试)生成 `target/release/DesktopVoice.exe`。用 Chrome 和 Edge 打开[本地测试页](../tests/browser.html)，验证输入、改写、保留光标两侧原文，以及拒绝密码框和只读框。
-- [ ] macOS：按[构建和验收说明](macos.md)检查 `dist/wooc-macos-<架构>.zip`、签名、麦克风和输入权限。分别记录 Apple Silicon 和 Intel 的实测情况。
+- [ ] Windows x64：按[根目录构建步骤](../README.md#构建和测试)生成 `dist/windows/wooc.exe`。用 Chrome 和 Edge 打开[本地测试页](../tests/browser.html)，验证输入、改写、保留光标两侧原文，以及拒绝密码框和只读框。
+- [ ] macOS：按[构建和验收说明](macos.md)检查 `dist/macos/wooc-macos-<架构>.zip`、签名、麦克风和输入权限。分别记录 Apple Silicon 和 Intel 的实测情况。
 - [ ] 手动检查密钥保存与删除、播放开关、停顿倒计时、改口和撤销。切换焦点应停止写入，结束口述不得发送消息，立即断开应取消下一轮预约。
 
 ## 分发

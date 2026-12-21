@@ -144,7 +144,7 @@ fn capsule_stays_on_screen_and_returns_to_anchor() {
 
 pub fn run() {
     unsafe {
-        let lock = CreateMutexW(null(), 0, w("Local\\DesktopVoice-1").as_ptr());
+        let lock = CreateMutexW(null(), 0, w("Local\\wooc-1").as_ptr());
         if lock.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }

@@ -10,7 +10,7 @@ extern void dv_release(void *);
 
 static NSDictionary *keyQuery(void) {
     return @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-             (__bridge id)kSecAttrService: @"org.wooc.DesktopVoice",
+             (__bridge id)kSecAttrService: @"org.wooc.macos",
              (__bridge id)kSecAttrAccount: @"openai-live-key"};
 }
 

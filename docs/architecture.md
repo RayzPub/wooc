@@ -21,7 +21,7 @@
 
 ## Windows 可选测试
 
-在根目录运行 `cargo test --locked --bin DesktopVoice native_window -- --ignored` 可验证临时原生输入框。其他测试按名称单独选择，避免批量运行：
+在根目录运行 `cargo test --locked --bin wooc native_window -- --ignored` 可验证临时原生输入框。其他测试按名称单独选择，避免批量运行：
 
 - `format_supported` 查询麦克风格式，`silent_playback` 打开默认输出设备播放静音。
 - `opencode` 会写入并清空已聚焦的空白 OpenCode 提示框。

@@ -10,9 +10,11 @@
 
 ```sh
 bash simulator.sh
-swiftc src/app/LiveDraft.swift tests/main.swift -o /tmp/wooc-live-test
-/tmp/wooc-live-test
+swiftc src/app/LiveDraft.swift tests/main.swift -o ../../target/ios/wooc-live-test
+../../target/ios/wooc-live-test
 ```
+
+脚本使用仓库根目录下的 `target/ios/simulator/` 作为构建缓存，并导出 `dist/ios/simulator/wooc-ios-simulator.zip`。该包仅供模拟器使用。
 
 使用 Xcode 的 Wooc scheme 运行 UI 测试。先在模拟器的「设置 → 通用 → 键盘 → 键盘 → 添加新键盘」启用 wooc，并在输入框中选中它。默认测试不需要密钥，也不会调用模型。
 

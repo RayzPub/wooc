@@ -5,10 +5,10 @@
 ```sh
 MACOSX_DEPLOYMENT_TARGET=12.0 cargo test --locked
 bash platforms/macos/build.sh
-open dist/wooc.app
+open dist/macos/wooc.app
 ```
 
-脚本为当前 Mac 架构构建 `dist/wooc.app`，使用本机临时签名并生成 ZIP。临时签名没有 Developer ID 或 Apple 公证，跨机器下载时系统可能拦截；建议从源码在本机构建。替换应用后系统可能要求重新授权。直接运行裸二进制缺少应用包的麦克风用途说明。
+脚本为当前 Mac 架构构建 `dist/macos/wooc.app`，使用本机临时签名并生成 ZIP。临时签名没有 Developer ID 或 Apple 公证，跨机器下载时系统可能拦截，建议从源码在本机构建。应用标识和钥匙串服务已改为 `org.wooc.macos`，升级后可能需要重新授权并填写 API Key。直接运行裸二进制缺少应用包的麦克风用途说明。
 
 ## 权限
 

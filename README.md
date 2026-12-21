@@ -30,11 +30,9 @@ wooc 是一款语音输入与改写工具，提供 Windows 预览版和 macOS �
 
 ## Windows 预览版
 
-wooc 原名 DesktopVoice。当前版本的程序文件和配置目录仍沿用 `DesktopVoice`。
-
 Windows 预览版支持 **Windows x64**。需要默认录音设备、网络和有相应模型权限的 OpenAI API Key。语音与本轮内容会直接发送至 OpenAI，按账户用量计费。无需手机或本地服务器。
 
-退出旧版后运行 `DesktopVoice.exe`，无需随附 DLL。沿用本机密钥。在 OpenCode Desktop（Windows Rune）里，请点进底部消息输入框，取消选区，再点击悬浮球。口述期间请勿切换会话、移动光标或手动改字。
+退出旧版后运行 `wooc.exe`，无需随附 DLL。升级时可将旧版配置目录中的加密 `.dat` 文件复制到同一 Windows 用户的 `%LOCALAPPDATA%\wooc`，请勿覆盖已有配置。在 OpenCode Desktop（Windows Rune）里，请点进底部消息输入框，取消选区，再点击悬浮球。口述期间请勿切换会话、移动光标或手动改字。
 
 ## macOS 实验版
 
@@ -47,7 +45,7 @@ Windows 预览版支持 **Windows x64**。需要默认录音设备、网络和�
 
 ## Windows 开始使用
 
-1. 缺少密钥时点击悬浮球会打开设置。粘贴 OpenAI API Key，确认 GPT Live 模型，点击保存。密钥通过当前用户的 Windows DPAPI 加密，存放在 `%LOCALAPPDATA%\DesktopVoice`。只改模型时可将密钥留空。
+1. 缺少密钥时点击悬浮球会打开设置。粘贴 OpenAI API Key，确认 GPT Live 模型，点击保存。密钥通过当前用户的 Windows DPAPI 加密，存放在 `%LOCALAPPDATA%\wooc`。只改模型时可将密钥留空。
 2. GPT Live (`gpt-live-1.2`) 负责语音交流，编辑模型 (`gpt-6-luna`) 负责调用工具。通过 WebSocket 连接 `api.openai.com`。
 3. 点进目标输入框并取消选区，点击圆形助手。银灰色外圈旋转表示正在连接，再点可取消。展开成浅灰色胶囊后就可以说话。安静时彩色波浪缓慢流动，收到声音时波幅随音量增加，颜色也更鲜明。每轮只管理从当前光标开始、由本轮产生的文字。
 4. 说「明天下午三点开会」，等文字出现后说「不对，改成五点」「再客气一点」。明确改口直接修订；普通问题、编程需求仍按正文处理。说「撤销上一次修改」可回退本轮操作。
@@ -84,10 +82,10 @@ Windows 预览版支持 **Windows x64**。需要默认录音设备、网络和�
 
 ```powershell
 cargo test --locked
-cargo build --release --locked
+./platforms/windows/build.ps1
 ```
 
-程序在 `target/release/DesktopVoice.exe`。默认测试不录音、不连接 API。涉及真实输入框或计费的测试见[技术架构与测试](docs/architecture.md)。
+构建脚本将中间文件放在根目录 `target/`，成品按平台放在 `dist/`。Windows 程序为 `dist/windows/wooc.exe`，macOS 应用和 ZIP 位于 `dist/macos/`，iOS 模拟器包位于 `dist/ios/simulator/`。默认测试不录音、不连接 API。涉及真实输入框或计费的测试见[技术架构与测试](docs/architecture.md)。
 
 ## 参与项目
 
