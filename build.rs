@@ -44,6 +44,7 @@ fn main() {
     for framework in [
         "AppKit",
         "ApplicationServices",
+        "CoreGraphics",
         "AVFoundation",
         "AudioToolbox",
         "Security",

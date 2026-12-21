@@ -9,11 +9,21 @@
 @property BOOL movedDuringSelection;
 @property BOOL autoformat;
 @property int writes;
+@property int staleReads;
+@property BOOL lostFocus;
 @end
 
 @implementation FakeField
 - (BOOL)matches:(NSRange)selection {
+    if (_lostFocus) return NO;
+    if (_staleReads > 0) { _staleReads--; return NO; }
     return NSEqualRanges(_caret, selection) && [_value isEqualToString:self.expected];
+}
+- (BOOL)stillFocused { return !_lostFocus; }
+- (BOOL)typeChunk:(NSString *)text {
+    if (![self matches:self.owned]) return NO;
+    _staleReads = 1;
+    return [self insert:text];
 }
 - (BOOL)selectOwned {
     _caret = _movedDuringSelection ? NSMakeRange(0, 0) : self.owned;
@@ -67,5 +77,31 @@ int main(void) {
         assert([next replace:@"上午"]);
         assert([next replace:@"下午"]);
         assert([next.value isEqualToString:@"前📝周五下午后"]);
+
+        assert(chromium(@"com.google.Chrome") && chromium(@"com.microsoft.edgemac"));
+        assert(!chromium(@"com.example.Chrome"));
+        FakeField *web = [[FakeField alloc] initWithSnapshot:@"前后" caret:1];
+        web.browser = YES;
+        web.typeText = YES;
+        web.value = web.expected;
+        web.caret = web.owned;
+        assert([web replace:@"1234567890123456789👩‍💻周三"]);
+        assert(web.writes == 2);
+        assert([web replace:@"1234567890123456789👩‍💻周三下午"]);
+        assert(web.writes == 3);
+        assert([web replace:@"周五"]);
+        assert([web.value isEqualToString:@"前周五后"]);
+        assert([web replace:@""]);
+        assert([web.value isEqualToString:@"前后"]);
+        assert(![web replace:@"不能\n发送"]);
+        assert(![web replace:@"不能\u2028换行"]);
+        assert(![web replace:@"不能\t跳转"]);
+        web.lostFocus = YES;
+        assert(![web replace:@"错"]);
+        assert(web.writes == 5);
+        web.lostFocus = NO;
+        web.autoformat = YES;
+        assert(![web replace:@"不要重试"]);
+        assert(web.writes == 6);
     }
 }

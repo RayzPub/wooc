@@ -46,6 +46,7 @@ static BOOL canCheckInput(void) {
 @property(strong) NSPanel *panel, *hint;
 @property(strong) Field *field;
 @property(strong) NSTimer *hideTimer;
+@property(strong) NSTimer *webTimer;
 @property Phase phase;
 @property void *handle;
 @property NSPoint down, origin;
@@ -168,13 +169,20 @@ static NSPanel *floating(NSRect frame) {
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (item.action == @selector(disconnect:)) return _handle && _phase != Cancelling;
+    if (item.action == @selector(disconnect:)) return (_handle || _webTimer) && _phase != Cancelling;
     if (item.action == @selector(settings:) || item.action == @selector(permissions:))
-        return !_handle && !_requesting;
+        return !_handle && !_webTimer && !_requesting;
     return YES;
 }
 
 - (void)disconnect:(id)sender {
+    if (_webTimer) {
+        [_webTimer invalidate];
+        _webTimer = nil;
+        _phase = Idle;
+        [self show:@"已取消"];
+        return;
+    }
     if (!_handle || _phase == Cancelling) return;
     _restart = NO;
     _phase = Cancelling;
@@ -366,6 +374,45 @@ static NSPanel *floating(NSRect frame) {
         [self show:[NSString stringWithFormat:@"请手动打开 %@ → %@", privacy, openApps || needsGlobal ? ax : @"麦克风"]];
 }
 
+- (void)connectField:(Field *)field key:(NSString *)key {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    _field = field;
+    memset(levels, 0, sizeof levels);
+    _phase = Connecting;
+    _handle = dv_begin(key.UTF8String, [prefs stringForKey:@"model"].UTF8String,
+                       [prefs stringForKey:@"editor"].UTF8String, [prefs boolForKey:@"playReplies"],
+                       (int)replyPercent(prefs), (int)[prefs integerForKey:@"idleSecs"],
+                       (int)[prefs integerForKey:@"limitSecs"]);
+    [self show:@"连接中，再点取消"];
+    self.needsDisplay = YES;
+}
+
+- (void)waitForBrowser:(NSRunningApplication *)app key:(NSString *)key {
+    AXUIElementRef root = AXUIElementCreateApplication(app.processIdentifier);
+    if (!root) { [self show:@"无法确认浏览器窗口"]; return; }
+    id browser = CFBridgingRelease(root);
+    id window = attribute(root, kAXFocusedWindowAttribute);
+    BOOL chrome = chromium(app.bundleIdentifier);
+    if (chrome) requestWebTree(app);
+    _phase = Connecting;
+    [self show:@"正在识别网页输入框，再点取消"];
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + (chrome ? 2.6 : 0.5);
+    _webTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+        BOOL same = !app.terminated && [app isEqual:NSWorkspace.sharedWorkspace.frontmostApplication];
+        if (same && window)
+            same = [window isEqual:attribute((__bridge AXUIElementRef)browser, kAXFocusedWindowAttribute)];
+        Field *field = same ? [Field new] : nil;
+        if (same && !field && NSProcessInfo.processInfo.systemUptime < deadline &&
+            webTreePending(app.processIdentifier)) return;
+        [timer invalidate];
+        voice.webTimer = nil;
+        voice.phase = Idle;
+        if (field && field.pid == app.processIdentifier && canCheckInput())
+            [voice connectField:field key:key];
+        else [voice show:same ? @"无法确认网页输入框。请检查浏览器授权、只读状态和选区。" : @"前台应用已变化，已取消"];
+    }];
+}
+
 - (void)startWithPrevious:(Field *)previous {
     NSString *key = readKey();
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
@@ -378,7 +425,14 @@ static NSPanel *floating(NSRect frame) {
         if (![previous beginNextRound]) { [self show:@"输入位置已变化，未重新开启"]; return; }
         _field = previous;
     } else {
+        NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
         _field = [Field new];
+        if (!_field && (chromium(app.bundleIdentifier) || [app.bundleIdentifier isEqual:@"com.apple.Safari"]) &&
+            [app isEqual:NSWorkspace.sharedWorkspace.frontmostApplication] &&
+            webTreePending(app.processIdentifier)) {
+            [self waitForBrowser:app key:key];
+            return;
+        }
     }
     if (!_field) {
         [self show:supportsScopedControl() ?
@@ -386,13 +440,7 @@ static NSPanel *floating(NSRect frame) {
             @"请点进支持的可写输入框，取消选区"];
         return;
     }
-    memset(levels, 0, sizeof levels);
-    _phase = Connecting;
-    _handle = dv_begin(key.UTF8String, model.UTF8String, editor.UTF8String, [prefs boolForKey:@"playReplies"],
-                       (int)replyPercent(prefs), (int)[prefs integerForKey:@"idleSecs"],
-                       (int)[prefs integerForKey:@"limitSecs"]);
-    [self show:@"连接中，再点取消"];
-    self.needsDisplay = YES;
+    [self connectField:_field key:key];
 }
 
 - (void)closeSession:(NSString *)message {

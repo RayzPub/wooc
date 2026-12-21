@@ -14,8 +14,9 @@ jobs:
           persist-credentials: false
       - run: cargo test --locked
       - run: |
-          clang -fobjc-arc -Wall -framework AppKit -framework ApplicationServices macos/field_test.m -o target/field_test
+          clang -fobjc-arc -Wall -framework AppKit -framework ApplicationServices -framework CoreGraphics macos/field_test.m -o target/field_test
           target/field_test
+          clang -fobjc-arc -Wall -framework AppKit -framework ApplicationServices -framework CoreGraphics macos/browser_test.m -o target/browser_test
       - run: bash macos/build.sh
       - uses: actions/upload-artifact@v4
         with:
