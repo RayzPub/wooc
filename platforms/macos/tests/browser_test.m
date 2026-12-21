@@ -1,5 +1,5 @@
 // Opt-in integration test. Only ever edit a control on our local fixture.
-#import "field.h"
+#import "../src/field.h"
 
 static BOOL fixture(AXUIElementRef field, NSString *path) {
     id ancestor = (__bridge id)field;

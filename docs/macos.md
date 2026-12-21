@@ -4,7 +4,7 @@
 
 ```sh
 MACOSX_DEPLOYMENT_TARGET=12.0 cargo test --locked
-bash macos/build.sh
+bash platforms/macos/build.sh
 open dist/wooc.app
 ```
 
@@ -25,7 +25,7 @@ open dist/wooc.app
 - `host.m` 管理非激活悬浮窗、菜单栏、设置、权限和钥匙串。模型和播放偏好保存在当前用户偏好中，密钥可在设置中删除。每次开始前校验权限和输入目标。
 - `field.h` 通过辅助功能 API 读取本地快照，使用 UTF-16 选区，只替换本轮范围。拒绝非空选区、系统标识的安全文本框、常见终端和无法校验的控件。宿主不提供原子替换；如果目标应用在选中和写入之间变更内容，可能留下选区或部分修改，请检查结果。请勿用于敏感内容。
 - Safari、Chrome、Edge 等浏览器的网页输入框即使报告 `AXSelectedText` 可写，也可能忽略替换。对已校验的网页编辑控件，wooc 向目标浏览器进程发送 Unicode 键盘事件；清空本轮文字时对已确认的选区发送删除键。不使用剪贴板。写入后只重读结果，不重发。Chromium 首次启用网页辅助功能可能需要约 2 秒。系统限制事件投递、输入法干预或网页自动改字时可能提前停止，请检查最后一句。
-- `audio.h` 收发 24 kHz 单声道 PCM16。`src/desktop/mac.rs` 连接 AppKit 和 Rust。两端共用 `live.rs`、模型配置、编辑器及会话限制。原有正文只在本地校验，音频和本轮内容直连 OpenAI。关闭播放无法保证服务端不产生音频费用。
+- `audio.h` 收发 24 kHz 单声道 PCM16。`platforms/macos/src/mod.rs` 连接 AppKit 和 Rust。两端共用 `live.rs`、模型配置、编辑器及会话限制。原有正文只在本地校验，音频和本轮内容直连 OpenAI。关闭播放无法保证服务端不产生音频费用。
 
 ## 验收
 
@@ -39,4 +39,4 @@ GitHub Actions 的 macOS 任务会运行 Rust 测试、模拟输入框测试、�
 
 ### 可选的浏览器测试（不录音）
 
-`macos/browser_test.m` 使用与应用相同的 `Field`，会向本地测试页写入合成文字。请仅在专用测试环境使用。编译为独立的辅助功能测试程序，允许其控制测试浏览器。参数为 `browser.html` 绝对路径和控件 ID（`plain`、`multi`、`rich`、`existing`、`secret` 或 `locked`）。运行时保持目标控件聚焦；`existing` 需要光标在「前后」之间。程序核对网页路径和控件标识，验证中文、组合 emoji、改写、清空及再次分段输入，或验证不可写控件被拒绝。`result=0` 表示通过。完成后撤销测试程序权限。
+`platforms/macos/tests/browser_test.m` 使用与应用相同的 `Field`，会向本地测试页写入合成文字。请仅在专用测试环境使用。编译为独立的辅助功能测试程序，允许其控制测试浏览器。参数为 `browser.html` 绝对路径和控件 ID（`plain`、`multi`、`rich`、`existing`、`secret` 或 `locked`）。运行时保持目标控件聚焦；`existing` 需要光标在「前后」之间。程序核对网页路径和控件标识，验证中文、组合 emoji、改写、清空及再次分段输入，或验证不可写控件被拒绝。`result=0` 表示通过。完成后撤销测试程序权限。

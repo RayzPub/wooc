@@ -6,11 +6,11 @@
 
 ## 构建和测试
 
-在安装完整 Xcode 和 iOS 模拟器运行时的 Mac 上，进入 `ios` 目录后执行以下命令。
+在安装完整 Xcode 和 iOS 模拟器运行时的 Mac 上，进入 `platforms/ios` 目录后执行以下命令。
 
 ```sh
 bash simulator.sh
-swiftc LiveDraft.swift tests/main.swift -o /tmp/wooc-live-test
+swiftc src/app/LiveDraft.swift tests/main.swift -o /tmp/wooc-live-test
 /tmp/wooc-live-test
 ```
 

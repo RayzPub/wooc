@@ -10,10 +10,14 @@
 
 ## 平台接入
 
+桌面入口 `src/main.rs` 加载 `src/desktop/mod.rs`，按目标系统选择 `platforms/windows/src/mod.rs` 或 `platforms/macos/src/mod.rs`。平台提供输入框、音频和界面，共享会话通过 `Host` 接口调用它们。Windows 工具栏保留原有的 `voice_core::toolbar` 导出。
+
+[iOS 工程](../platforms/ios/README.md) 独立编译。主应用位于 `platforms/ios/src/app/`，键盘扩展位于 `platforms/ios/src/keyboard/`。两者不依赖桌面端 Rust 运行时。
+
 两个桌面宿主均使用 `Mode::Verified`，只管理从初始光标开始、本轮写入的文字。库还支持 `Composition`（宿主管理组合范围）、`InsertOnly`（只允许追加）和 `Blocked`（禁止写入）。
 
-- Windows：`src/desktop/field.rs` 使用 Win32 或 UI Automation 校验焦点、正文、选区和写入结果。OpenCode Desktop 仅接受 Rune 框架中可写的 `prompt` 组合框。`audio.rs` 使用 WinMM 录放音频。
-- macOS：`macos/host.m` 管理 AppKit 界面，`macos/field.h` 使用辅助功能 API 校验和替换本轮范围，`macos/audio.h` 使用 Audio Queue。`src/desktop/mac.rs` 连接原生宿主与 Rust。
+- Windows：`platforms/windows/src/field.rs` 使用 Win32 或 UI Automation 校验焦点、正文、选区和写入结果。OpenCode Desktop 仅接受 Rune 框架中可写的 `prompt` 组合框。`audio.rs` 使用 WinMM 录放音频。
+- macOS：`platforms/macos/src/host.m` 管理 AppKit 界面，`platforms/macos/src/field.h` 使用辅助功能 API 校验和替换本轮范围，`platforms/macos/src/audio.h` 使用 Audio Queue。`platforms/macos/src/mod.rs` 连接原生宿主与 Rust。
 
 ## Windows 可选测试
 

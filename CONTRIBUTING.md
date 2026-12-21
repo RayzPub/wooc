@@ -4,6 +4,10 @@
 
 ## 本地检查
 
+共享桌面逻辑放在 `src/`，平台实现放在 `platforms/<平台>/src/`。跨平台测试放在根目录 `tests/`，平台专用测试放在对应的 `tests/` 或被测 Rust 模块中。
+
+Apple 平台请分别参阅 [macOS 构建与验收](docs/macos.md) 和 [iOS 构建与测试](platforms/ios/README.md)。
+
 在 Windows x64 使用 Rust stable。默认检查不需要 API Key。请勿批量运行被忽略的测试，其中部分会影响前台输入框、访问设备或产生费用。
 
 ```powershell

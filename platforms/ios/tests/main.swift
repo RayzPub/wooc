@@ -1,4 +1,4 @@
-// Run with swiftc LiveDraft.swift tests/main.swift -o /tmp/wooc-live-test && /tmp/wooc-live-test
+// Run with swiftc src/app/LiveDraft.swift tests/main.swift -o /tmp/wooc-live-test && /tmp/wooc-live-test
 import Foundation
 
 var draft = LiveDraft()

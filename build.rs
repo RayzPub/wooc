@@ -1,7 +1,7 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    println!("cargo:rerun-if-changed=macos");
+    println!("cargo:rerun-if-changed=platforms/macos/src");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -25,7 +25,7 @@ fn main() {
         cc.arg("-isysroot").arg(root);
     }
     assert!(cc
-        .args(["-c", "macos/host.m", "-o"])
+        .args(["-c", "platforms/macos/src/host.m", "-o"])
         .arg(&obj)
         .status()
         .unwrap()

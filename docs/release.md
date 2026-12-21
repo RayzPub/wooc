@@ -4,7 +4,7 @@
 
 ## 版本与文档
 
-- [ ] 核对 [Cargo.toml](../Cargo.toml)、[Cargo.lock](../Cargo.lock) 和 [Info.plist](../macos/Info.plist) 的版本，递增 macOS 构建号。发布标签使用 `v<版本号>`。
+- [ ] 核对 [Cargo.toml](../Cargo.toml)、[Cargo.lock](../Cargo.lock) 和 [Info.plist](../platforms/macos/Info.plist) 的版本，递增 macOS 构建号。发布标签使用 `v<版本号>`。
 - [ ] 对照[使用说明](../README.md)检查默认模型、费用提示和会话限制。设置界面有变化时，用 `settings_preview` 测试的模拟数据更新 [Windows 设置截图](settings.png)，检查截图中没有真实密钥和用户信息。
 - [ ] 检查 `git status --short -uall`、`git diff --cached --check` 和待发布文件，排除凭据、录音、日志、调试文件及历史构建。
 

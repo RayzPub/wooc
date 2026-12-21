@@ -1,5 +1,5 @@
 #define DV_FIELD_TEST
-#import "field.h"
+#import "../src/field.h"
 #include <assert.h>
 
 // Exercise the real replacement sequence without AX access, user input or a key.
