@@ -1,0 +1,133 @@
+import XCTest
+
+final class KeyboardUITests: XCTestCase {
+#if DEBUG && WOOC_DEMO && targetEnvironment(simulator)
+    @MainActor
+    func testWaveFlow() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let field = app.textViews["draft"]
+        XCTAssertTrue(field.waitForExistence(timeout: 25))
+        field.tap()
+        func tap(_ title: String) {
+            let key = app.buttons[title]
+            XCTAssertTrue(key.waitForExistence(timeout: 6), title)
+            key.tap()
+        }
+        tap("轻点波形开始")
+        app.buttons["连接中 · 轻点取消"].tap()
+        tap("轻点波形开始")
+        XCTAssertTrue(app.staticTexts["明天下午三点开会。"].waitForExistence(timeout: 6))
+        tap("听写中 · 轻点结束")
+        tap("处理中 · 轻点预约下一轮")
+        XCTAssertTrue(app.staticTexts["请大家明天下午五点准时参加会议，谢谢！"].waitForExistence(timeout: 9))
+        tap("听写中 · 轻点结束")
+        XCTAssertTrue(app.buttons["轻点波形继续"].waitForExistence(timeout: 6))
+        XCTAssertEqual(field.value as? String, "")
+        tap("撤销")
+        tap("写入")
+        XCTAssertEqual(field.value as? String, "明天下午三点开会。")
+    }
+
+    @MainActor
+    func testWebMic() throws {
+        // Opt in with TEST_RUNNER_WOOC_MIC_TEST=1. This checks the simulator pipeline only.
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["WOOC_MIC_TEST"] == "1")
+        let wooc = XCUIApplication()
+        wooc.terminate()
+        let app = XCUIApplication(bundleIdentifier: "com.apple.MobileAddressBook")
+        app.launch()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        field.tap()
+        XCTAssertTrue(app.buttons["调试"].waitForExistence(timeout: 15))
+        app.buttons["调试"].tap()
+        let mic = app.buttons["测试麦克风（5 秒）"]
+        guard mic.waitForExistence(timeout: 15) else { return XCTFail("Select wooc keyboard") }
+        mic.tap()
+        let result = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Mic '")).firstMatch
+        guard result.waitForExistence(timeout: 23) else { return XCTFail("No microphone result") }
+        print("WoocMic", result.label)
+        XCTAssertEqual(wooc.state, .notRunning)
+        XCTAssertTrue(result.label.contains("模拟音源"), result.label)
+        XCTAssertTrue(result.label.range(of: #"active=[1-9]"#, options: .regularExpression) != nil, result.label)
+    }
+#endif
+    @MainActor
+    func testLiveRequiresKey() {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["开始 Live"].waitForExistence(timeout: 30))
+        app.buttons["开始 Live"].tap()
+        let alert = app.alerts["GPT Live"]
+        XCTAssertTrue(alert.secureTextFields.firstMatch.waitForExistence(timeout: 10))
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["开始 Live"].waitForExistence(timeout: 5))
+    }
+
+#if DEBUG && WOOC_DEMO
+    @MainActor
+    func testWriteRevisedDraft() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let field = app.textViews["draft"]
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        field.tap()
+        let sample = app.buttons["调试"]
+        if !sample.waitForExistence(timeout: 5), app.keyboards.firstMatch.exists {
+            // The English keyboard can become active again after a simulator reboot.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.11, dy: 0.95)).tap()
+        }
+        XCTAssertTrue(sample.waitForExistence(timeout: 20),
+                      "Enable and select wooc as the simulator software keyboard before testing.")
+        XCTAssertFalse(app.buttons["示例"].exists)
+        XCTAssertTrue(app.buttons["轻点波形开始"].exists)
+        XCTAssertFalse(app.buttons["123"].exists)
+        sample.tap()
+        app.buttons["示例"].tap()
+        let original = app.staticTexts["明天下午三点开会。"]
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        app.buttons["改写"].tap()
+        let expected = "请大家明天下午五点准时参加会议，谢谢！"
+        XCTAssertTrue(app.staticTexts[expected].waitForExistence(timeout: 5))
+        app.buttons["撤销"].tap()
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        app.buttons["改写"].tap()
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["调试"].exists)
+        XCTAssertFalse(app.buttons["示例"].exists)
+        XCTAssertTrue(app.staticTexts[expected].exists)
+        XCTAssertEqual(field.value as? String, "")
+        app.buttons["写入"].tap()
+        let inserted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected),
+                                                object: field)
+        XCTAssertEqual(XCTWaiter.wait(for: [inserted], timeout: 5), .completed)
+        XCTAssertTrue(app.buttons["轻点波形开始"].waitForExistence(timeout: 5))
+    }
+#else
+    @MainActor
+    func testNoDemoControls() {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["开始 Live"].waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["试听"].exists)
+        let field = app.textViews["draft"]
+        field.tap()
+        let hint = app.staticTexts["请在 wooc 主应用中使用 Live 听写"]
+#if targetEnvironment(simulator)
+        if !hint.waitForExistence(timeout: 4), app.keyboards.firstMatch.exists {
+            // The simulator can have many enabled keyboards after a restart.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.11, dy: 0.95)).press(forDuration: 1)
+            let option = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'wooc'")).firstMatch
+            if option.waitForExistence(timeout: 3) { option.tap() }
+        }
+#endif
+        XCTAssertTrue(hint.waitForExistence(timeout: 15), "请先启用并选中 wooc 键盘")
+        XCTAssertFalse(app.buttons["调试"].exists)
+        XCTAssertFalse(app.buttons["轻点波形开始"].exists)
+        XCTAssertEqual(field.value as? String, "")
+    }
+#endif
+}

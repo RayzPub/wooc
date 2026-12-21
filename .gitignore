@@ -37,3 +37,13 @@ key.txt
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Xcode local state, signing material and packaging output
+xcuserdata/
+DerivedData/
+*.xcuserstate
+*.xcarchive/
+*.ipa
+*.mobileprovision
+*.p12
+*.p8

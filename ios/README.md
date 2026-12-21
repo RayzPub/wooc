@@ -1,0 +1,28 @@
+# wooc iOS
+
+主应用支持 GPT Live 听写、改写、语音回复和复制正文。API Key 仅保留在主应用进程内。开启 Live 会向 OpenAI 发送音频和本轮草稿，按 API 用量计费。
+
+普通 Debug 和 Release 构建中的键盘只提示用户在主应用中听写，尚未接入跨应用录音。键盘不会模拟听写或写入示例文本。
+
+## 构建和测试
+
+在安装完整 Xcode 和 iOS 模拟器运行时的 Mac 上，进入 `ios` 目录后执行以下命令。
+
+```sh
+bash simulator.sh
+swiftc LiveDraft.swift tests/main.swift -o /tmp/wooc-live-test
+/tmp/wooc-live-test
+```
+
+使用 Xcode 的 Wooc scheme 运行 UI 测试。先在模拟器的「设置 → 通用 → 键盘 → 键盘 → 添加新键盘」启用 wooc，并在输入框中选中它。默认测试不需要密钥，也不会调用模型。
+
+## 可选演示
+
+仅在 Debug 构建显式设置 `SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG WOOC_DEMO'` 才启用模拟波形、固定草稿和麦克风调试面板。命令行示例如下。
+
+```sh
+xcodebuild -scheme Wooc -configuration Debug -destination "id=$DEVICE_ID" \
+  SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG WOOC_DEMO' test
+```
+
+`DEVICE_ID` 取自 `xcrun simctl list devices available`。麦克风测试还需额外设置环境变量 `TEST_RUNNER_WOOC_MIC_TEST=1`。它只检查模拟器 WebKit 的模拟音源，不验证真实人声。
