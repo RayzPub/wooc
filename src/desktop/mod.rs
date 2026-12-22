@@ -7,6 +7,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 mod ending;
 mod live;
+mod log;
 
 #[cfg_attr(windows, path = "../../platforms/windows/src/mod.rs")]
 #[cfg_attr(target_os = "macos", path = "../../platforms/macos/src/mod.rs")]

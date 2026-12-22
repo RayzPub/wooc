@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -62,7 +62,37 @@ fn command(name: &str, raw: &str) -> Result<Command> {
         original: args.get("original").cloned().unwrap_or_default(),
     })
 }
-fn apply(host: &mut impl Host, s: &mut Session, base: u64, cmd: Result<Command>) -> Result<String> {
+fn tool_output(name: &str, ok: bool, err: Option<&str>, st: &voice_core::editor::State) -> String {
+    let mut obj = serde_json::Map::new();
+    obj.insert("ok".into(), json!(ok));
+    if let Some(reason) = err {
+        obj.insert("error".into(), json!(reason));
+    }
+    let include_snapshot = !ok
+        || matches!(
+            name,
+            "correct_text" | "rewrite_text" | "adopt_suggestion" | "undo_edit"
+        );
+    if include_snapshot {
+        obj.insert("text".into(), json!(st.text));
+    }
+    if !st.answer.is_empty() {
+        obj.insert("answer".into(), json!(st.answer));
+    }
+    if !st.suggestion.is_empty() {
+        obj.insert("suggestion".into(), json!(st.suggestion));
+    }
+    Value::Object(obj).to_string()
+}
+
+fn apply(
+    host: &mut impl Host,
+    s: &mut Session,
+    base: u64,
+    name: &str,
+    cmd: Result<Command>,
+    slog: &log::SessionLog,
+) -> Result<String> {
     let mut write = Ok(());
     let outcome = cmd.and_then(|c| {
         s.apply(base, c, |e| {
@@ -70,18 +100,32 @@ fn apply(host: &mut impl Host, s: &mut Session, base: u64, cmd: Result<Command>)
             write.is_ok()
         })
     });
-    write?;
+    if let Err(err) = write {
+        slog.log(format!("apply host.write err=\"{err}\""));
+        return Err(err);
+    }
     if let Err(e) = outcome {
+        slog.log(format!(
+            "apply rejected err=\"{e}\" base={base} cur_rev={}",
+            s.state().revision
+        ));
         host.notify(Update::Status(e.into()));
-        return Ok(format!("未执行：{e}"));
+        return Ok(tool_output(name, false, Some(e), s.state()));
     }
     let st = s.state();
+    slog.log(format!(
+        "apply ok rev={} text_len={} answer=\"{}\" suggestion=\"{}\"",
+        st.revision,
+        st.text.chars().count(),
+        log::snippet(&st.answer, 40),
+        log::snippet(&st.suggestion, 40)
+    ));
     host.notify(Update::Status(if st.suggestion.is_empty() {
         st.answer.clone()
     } else {
         format!("建议：{}", st.suggestion)
     }));
-    Ok(json!({"本轮正文":st.text,"回答":st.answer,"建议":st.suggestion}).to_string())
+    Ok(tool_output(name, true, None, st))
 }
 fn decode_reply(v: &Value) -> Result<Vec<u8>> {
     let error = "语音数据无效，已切换到文字回复";
@@ -107,12 +151,89 @@ pub async fn session(
     cfg: Config,
     rx: mpsc::UnboundedReceiver<Control>,
 ) -> Result<&'static str> {
+    log::set_enabled(cfg.debug_log);
     let budget = Duration::from_secs(cfg.limit_secs.clamp(30, 180) as u64);
     let hard = Instant::now() + budget;
     // Also bounds connection setup, stalled writes, and final sentence processing.
     let result = timeout(budget, stream(host, key, cfg, rx, hard)).await;
     host.stop();
     result.map_err(|_| "已达本轮时长上限，已强制断开")?
+}
+
+// Keep at most ~2 s (50 x 40 ms frames @ 24 kHz) while WS + session.started completes.
+const PREBUFFER_MAX_FRAMES: usize = 50;
+
+fn push_prebuffer(buf: &mut VecDeque<Vec<u8>>, frame: Vec<u8>) {
+    if buf.len() >= PREBUFFER_MAX_FRAMES {
+        buf.pop_front();
+    }
+    buf.push_back(frame);
+}
+
+fn frame_level(data: &[u8]) -> i32 {
+    let peak = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|v| i16::from_le_bytes(*v).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    (peak as i32 / 80).min(100)
+}
+
+fn extract_json_string_field(raw: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let mut rest = raw;
+    let after_key = loop {
+        let pos = rest.find(&needle)?;
+        let candidate = rest[pos + needle.len()..].trim_start();
+        if let Some(after_colon) = candidate.strip_prefix(':') {
+            break after_colon.trim_start();
+        }
+        rest = &rest[pos + needle.len()..];
+    };
+    let content = after_key.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = content.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                Some('b') => out.push('\u{0008}'),
+                Some('f') => out.push('\u{000C}'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('u') => {
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        let Some(h) = chars.next() else {
+                            return Some(out);
+                        };
+                        hex.push(h);
+                    }
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                        }
+                    }
+                }
+                None => return Some(out),
+                Some(other) => out.push(other),
+            },
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+fn tail_chars(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().filter(|c| !c.is_control()).collect();
+    let start = chars.len().saturating_sub(max);
+    chars[start..].iter().collect()
 }
 
 async fn stream(
@@ -123,7 +244,16 @@ async fn stream(
     hard: Instant,
 ) -> Result<&'static str> {
     use ending::Check;
+    let slog = log::SessionLog::new();
     let net = "Live 连接失败，请检查网络、密钥及权限";
+    let start_event = cfg.start()?;
+    let reasoning_effort = start_event["session"]["delegation"]["responses"]["reasoning"]["effort"]
+        .as_str()
+        .unwrap_or("omitted");
+    slog.log(format!(
+        "session.init model={} editor={} reasoning={} play_replies={} reply_pct={} idle={}s limit={}s",
+        cfg.model, cfg.editor, reasoning_effort, cfg.play_replies, cfg.reply_percent, cfg.idle_secs, cfg.limit_secs
+    ));
     let mut req = "wss://api.openai.com/v1/live/sessions"
         .into_client_request()
         .map_err(|_| net)?;
@@ -131,9 +261,67 @@ async fn stream(
         "Authorization",
         format!("Bearer {key}").parse().map_err(|_| net)?,
     );
-    let (mut ws, _) = tokio::select! {
-        _=rx.recv()=>return Ok(""),
-        r=timeout(Duration::from_secs(12),connect_async(req))=>r.map_err(|_|net)?.map_err(|_|net)?
+    if !host.current() {
+        slog.log("abort: host.current() false before start");
+        return Err("输入位置已变化");
+    }
+    // Start microphone capture immediately in parallel with WS handshake so the
+    // user can speak without waiting for network setup or losing leading words.
+    if let Err(e) = host.start() {
+        slog.log(format!("mic.start err=\"{e}\""));
+        return Err(e);
+    }
+    slog.log("mic.start ok; ws.connect begin");
+    let mut tick = interval(Duration::from_millis(20));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut prebuffer = VecDeque::with_capacity(PREBUFFER_MAX_FRAMES);
+    let mut finish_after_start = false;
+    let mut ws = {
+        let connect = timeout(Duration::from_secs(12), connect_async(req));
+        tokio::pin!(connect);
+        loop {
+            tokio::select! {
+                biased;
+                ctl = rx.recv() => match ctl {
+                    Some(Control::Finish) => {
+                        slog.log("ctl Finish during ws.connect: deferring until session.started");
+                        finish_after_start = true;
+                        host.stop();
+                    }
+                    _ => {
+                        slog.log("ctl Cancel/Closed during ws.connect");
+                        return Ok("");
+                    }
+                },
+                r = &mut connect => {
+                    let (ws, resp) = match r {
+                        Ok(Ok(pair)) => pair,
+                        Ok(Err(e)) => {
+                            slog.log(format!("ws.connect err={e}"));
+                            return Err(net);
+                        }
+                        Err(_) => {
+                            slog.log("ws.connect timeout(12s)");
+                            return Err(net);
+                        }
+                    };
+                    slog.log(format!("ws.connect ok status={} prebuf_frames={}", resp.status(), prebuffer.len()));
+                    break ws;
+                }
+                _ = tick.tick() => {
+                    if !host.current() {
+                        slog.log("focus lost during ws.connect");
+                        return Err("焦点已变化，已停止");
+                    }
+                    if !finish_after_start {
+                        if let Some(data) = host.frame()? {
+                            host.notify(Update::Level(frame_level(&data)));
+                            push_prebuffer(&mut prebuffer, data);
+                        }
+                    }
+                }
+            }
+        }
     };
     macro_rules! send {
         ($v:expr) => {
@@ -142,18 +330,24 @@ async fn stream(
                 ws.send(Message::Text($v.to_string().into())),
             )
             .await
-            .map_err(|_| net)?
-            .map_err(|_| net)?
+            .map_err(|_| {
+                slog.log("ws.send timeout(4s)");
+                net
+            })?
+            .map_err(|e| {
+                slog.log(format!("ws.send err={e}"));
+                net
+            })?
         };
     }
-    send!(cfg.start()?);
+    send!(start_event);
+    slog.log("ws.send session.start ok");
     let mut playback = cfg.play_replies;
     let mut speaker: Option<platform::Speaker> = None;
     let mut s = Session::new(Mode::Verified);
-    let mut tick = interval(Duration::from_millis(20));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut started = false;
     let mut finish = None;
+    let mut done_during_finish: Option<Instant> = None;
     let connect_until = Instant::now() + Duration::from_secs(15);
     let mut ending = ending::Ending::new(Instant::now(), cfg.idle_secs);
     let mut previous = Check::Listen;
@@ -161,33 +355,66 @@ async fn stream(
     let mut last = Instant::now();
     let mut silence = Instant::now();
     let mut direct = String::new();
+    let mut ghost = String::new();
     let mut last_output_ms = 0;
     let mut delegated = false;
     let mut bases = HashMap::new();
     let mut seen = HashSet::new();
     let mut handled = HashSet::new();
     let mut pending = HashSet::new();
+    let mut streaming: HashMap<String, (String, String)> = HashMap::new();
     loop {
         tokio::select! {
             biased;
             ctl=rx.recv()=>match ctl{
                 Some(Control::Finish) if started=>{
+                    slog.log(format!("ctl Finish started=true bases={} pending={}", bases.len(), pending.len()));
                     playback=false;
                     speaker=None;
-                    host.stop();finish=Some(Instant::now());last=Instant::now();
+                    done_during_finish=None;
+                    host.stop();finish=Some(Instant::now());
                 }
-                _=>return Ok("")
+                Some(Control::Finish)=>{
+                    slog.log("ctl Finish before session.started: deferring until session.started");
+                    finish_after_start=true;
+                    playback=false;
+                    speaker=None;
+                    host.stop();
+                }
+                other=>{
+                    slog.log(format!(
+                        "ctl exit: {} started={started} bases={}",
+                        match other {
+                            Some(Control::Finish) => "Finish",
+                            Some(Control::Cancel) => "Cancel",
+                            None => "ChannelClosed",
+                        },
+                        bases.len()
+                    ));
+                    return Ok("")
+                }
             },
             _=tick.tick()=>{
-                if !host.current(){return Err("焦点已变化，已停止")}
+                if !host.current(){
+                    slog.log("focus lost during session");
+                    return Err("焦点已变化，已停止")
+                }
                 if !started{
-                    if Instant::now() >= connect_until { return Err("连接超时"); }
+                    if Instant::now() >= connect_until {
+                        slog.log("timeout waiting for session.started");
+                        return Err("连接超时");
+                    }
+                    if !finish_after_start {
+                        if let Some(data) = host.frame()? {
+                            host.notify(Update::Level(frame_level(&data)));
+                            push_prebuffer(&mut prebuffer, data);
+                        }
+                    }
                     continue
                 }
                 let frame = if finish.is_none() { host.frame()? } else { None };
                 if let Some(data) = &frame {
-                    let peak=data.as_chunks::<2>().0.iter().map(|v|i16::from_le_bytes(*v).unsigned_abs()).max().unwrap_or(0);
-                    let level=(peak as i32/80).min(100);
+                    let level = frame_level(data);
                     ending.audio(Instant::now(),data);
                     host.notify(Update::Level(level));
                 }
@@ -196,13 +423,21 @@ async fn stream(
                 let next = ending::check(now,idle,hard);
                 if next != previous {
                     match next {
-                        Check::Force => return Err("已达本轮时长上限，已强制断开"),
+                        Check::Force => {
+                            slog.log("ending -> Check::Force");
+                            return Err("已达本轮时长上限，已强制断开")
+                        }
                         Check::Finish => {
+                            slog.log(format!("ending -> Check::Finish bases={} last_ms={}", bases.len(), last.elapsed().as_millis()));
                             host.stop();
                             speaker=None;
                             playback=false;
                             auto=true;
-                            if bases.is_empty() && last.elapsed() >= Duration::from_secs(3) { break }
+                            done_during_finish=None;
+                            if bases.is_empty() && last.elapsed() >= Duration::from_millis(2500) {
+                                slog.log("auto finish immediate break (idle >= 2.5s)");
+                                break
+                            }
                             finish=Some(now);
                         }
                         Check::Warn(n,true)=>host.notify(Update::Status(format!("本轮还剩 {n} 秒，到时强制断开"))),
@@ -212,8 +447,23 @@ async fn stream(
                     previous=next;
                 }
                 let pcm=if let Some(t)=finish{
-                    if t.elapsed()>Duration::from_secs(10){return Err("已结束，请核对最后一句")}
-                    if last.elapsed()>Duration::from_secs(3)&&bases.is_empty(){break}
+                    if t.elapsed()>Duration::from_secs(10){
+                        slog.log(format!("finish timeout(10s) bases={} pending={}", bases.len(), pending.len()));
+                        return Err("已结束，请核对最后一句")
+                    }
+                    let done_after_delegation = bases.is_empty()
+                        && done_during_finish.is_some_and(|d| d.elapsed() >= Duration::from_millis(250));
+                    let idle_settled = bases.is_empty()
+                        && t.elapsed() >= Duration::from_millis(if auto { 1200 } else { 2200 })
+                        && last.elapsed() >= Duration::from_millis(if auto { 2000 } else { 2500 });
+                    if done_after_delegation || idle_settled {
+                        slog.log(format!(
+                            "finish break done_after_delegation={done_after_delegation} idle_settled={idle_settled} elapsed_ms={} last_ms={}",
+                            t.elapsed().as_millis(),
+                            last.elapsed().as_millis()
+                        ));
+                        break
+                    }
                     if silence.elapsed()<Duration::from_millis(39){continue}
                     silence=Instant::now();vec![0;1920]
                 }else{
@@ -223,13 +473,48 @@ async fn stream(
                 send!(input_audio(&pcm));
             }
             msg=ws.next()=>{
-                let msg=msg.ok_or(net)?.map_err(|_|net)?;
-                let Message::Text(raw)=msg else{if msg.is_close(){return Err(net)}continue};
-                let v:Value=serde_json::from_str(&raw).map_err(|_|net)?;
-                match v["type"].as_str().unwrap_or_default(){
+                let msg = match msg {
+                    Some(Ok(m)) => m,
+                    Some(Err(e)) => {
+                        slog.log(format!("ws.recv err={e}"));
+                        return Err(net);
+                    }
+                    None => {
+                        slog.log("ws.recv stream EOF");
+                        return Err(net);
+                    }
+                };
+                let Message::Text(raw)=msg else{
+                    if let Message::Close(frame) = &msg {
+                        slog.log(format!("ws.recv Close frame={frame:?}"));
+                        return Err(net)
+                    }
+                    continue
+                };
+                let v:Value=serde_json::from_str(&raw).map_err(|e|{
+                    slog.log(format!("ws.recv invalid json err={e} raw={}", log::snippet(&raw, 200)));
+                    net
+                })?;
+                let top_type = v["type"].as_str().unwrap_or_default();
+                match top_type{
                     "session.started" if !started=>{
-                        if !host.current(){return Err("输入位置已变化")}
-                        host.start()?;started=true;ending=ending::Ending::new(Instant::now(),cfg.idle_secs);
+                        if !host.current(){
+                            slog.log("focus lost on session.started");
+                            return Err("输入位置已变化")
+                        }
+                        started=true;
+                        let now = Instant::now();
+                        ending=ending::Ending::new(now,cfg.idle_secs);
+                        last = now;
+                        let flushed = prebuffer.len();
+                        while let Some(pcm) = prebuffer.pop_front() {
+                            ending.audio(now, &pcm);
+                            send!(input_audio(&pcm));
+                        }
+                        slog.log(format!("ws.recv session.started flushed_prebuf={flushed} deferred_finish={finish_after_start}"));
+                        if finish_after_start {
+                            finish = Some(now);
+                        }
                     }
                     "session.output_audio.delta" if started && playback=>{
                         let result = decode_reply(&v).and_then(|pcm| {
@@ -243,61 +528,200 @@ async fn stream(
                             device.play(pcm)
                         });
                         if let Err(reason) = result {
+                            slog.log(format!("speaker err=\"{reason}\""));
                             playback=false;
                             speaker=None;
                             host.notify(Update::Status(reason.into()));
                         }
                     }
+                    "session.output_audio.delta"=>{}
                     "session.input_transcript.delta"=>{
+                        let delta = v["delta"].as_str().unwrap_or_default();
                         last=Instant::now();
-                        ending.transcript(last,v["delta"].as_str().unwrap_or_default());
+                        ending.transcript(last,delta);
                         if v["end_ms"].as_u64().unwrap_or(u64::MAX)>last_output_ms{
                             direct.clear();delegated=false;
                         }
+                        if !delta.is_empty() {
+                            slog.log(format!("in.transcript delta=\"{}\" end_ms={:?}", log::snippet(delta, 60), v["end_ms"].as_u64()));
+                        }
+                        if finish.is_none() && !delta.is_empty() {
+                            ghost.push_str(delta);
+                            if ghost.chars().count() > 120 {
+                                ghost = tail_chars(&ghost, 120);
+                            }
+                            if previous == Check::Listen {
+                                let preview = tail_chars(ghost.trim(), 36);
+                                if !preview.is_empty() {
+                                    host.notify(Update::Status(format!("听到 · {preview}")));
+                                }
+                            }
+                        }
                     }
                     "session.output_transcript.delta" if !delegated=>{
+                        let delta = v["delta"].as_str().unwrap_or("");
                         last=Instant::now();
                         last_output_ms=last_output_ms.max(v["end_ms"].as_u64().unwrap_or(0));
-                        if direct.len()<600{direct.push_str(v["delta"].as_str().unwrap_or(""))}
+                        if !delta.is_empty() {
+                            slog.log(format!("out.transcript delta=\"{}\"", log::snippet(delta, 60)));
+                        }
+                        if direct.len()<600{direct.push_str(delta)}
                         host.notify(Update::Status(direct.chars().filter(|c|!c.is_control()).take(100).collect()));
                     }
+                    "session.output_transcript.delta"=>{}
                     "session.delegation.created"=>{
                         delegated=true;last=Instant::now();
                         last_output_ms=last_output_ms.max(v["offset_ms"].as_u64().unwrap_or(0));
                         let id=v["delegation"]["id"].as_str().ok_or(net)?;
-                        bases.entry(id.to_owned()).or_insert(s.state().revision);
+                        let base = *bases.entry(id.to_owned()).or_insert(s.state().revision);
+                        slog.log(format!(
+                            "delegation.created id={id} base_rev={base} offset_ms={:?} target={:?}",
+                            v["offset_ms"].as_u64(),
+                            v["delegation"]["target"].as_str()
+                        ));
                     }
                     "response.event"=>{
                         let id=v["delegation_id"].as_str().ok_or(net)?;
                         let e=&v["event"];
                         let item=&e["item"];
-                        match e["type"].as_str().unwrap_or_default(){
+                        let etype = e["type"].as_str().unwrap_or_default();
+                        match etype{
+                            "response.output_item.added"=>{
+                                slog.log(format!(
+                                    "resp.item.added del={id} item_type={:?} name={:?} item_id={:?}",
+                                    item["type"].as_str(),
+                                    item["name"].as_str(),
+                                    item["id"].as_str()
+                                ));
+                                if item["type"]=="function_call" {
+                                    if let (Some(item_id), Some(name)) = (item["id"].as_str(), item["name"].as_str()) {
+                                        streaming.insert(item_id.to_owned(), (name.to_owned(), String::new()));
+                                    }
+                                }
+                            }
+                            "response.function_call_arguments.delta"=>{
+                                if let (Some(item_id), Some(delta)) = (e["item_id"].as_str(), e["delta"].as_str()) {
+                                    if let Some((name, buf)) = streaming.get_mut(item_id) {
+                                        buf.push_str(delta);
+                                        if name == "append_text" && previous == Check::Listen {
+                                            if let Some(partial) = extract_json_string_field(buf, "text") {
+                                                let preview = tail_chars(partial.trim(), 36);
+                                                if !preview.is_empty() {
+                                                    host.notify(Update::Status(format!("整理 · {preview}")));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             "response.output_item.done" if item["type"]=="function_call"=>{
+                                if let Some(item_id) = item["id"].as_str() {
+                                    streaming.remove(item_id);
+                                }
                                 let call=item["call_id"].as_str().filter(|c|!c.is_empty()).ok_or(net)?;
-                                if !seen.insert(call.to_owned()){continue}
-                                if seen.len()>20{return Err("已达本次 20 次调用上限")}
-                                if !handled.insert(id.to_owned()){return Err("已拦截重复操作")}
-                                let base=*bases.get(id).ok_or("无法确认编辑版本")?;
-                                let cmd=command(item["name"].as_str().unwrap_or(""),item["arguments"].as_str().unwrap_or(""));
-                                let output=apply(host,&mut s,base,cmd)?;
-                                send!(json!({"type":"response.item.create","item":{"type":"function_call_output","call_id":call,"output":output}}));
-                                pending.insert(id.to_owned());last=Instant::now();
+                                let name = item["name"].as_str().unwrap_or("");
+                                let raw_args = item["arguments"].as_str().unwrap_or("");
+                                slog.log(format!(
+                                    "resp.fn_call.done del={id} call={call} name={name} args={} finish={}",
+                                    log::snippet(raw_args, 200),
+                                    finish.is_some()
+                                ));
+                                if !seen.insert(call.to_owned()){
+                                    slog.log(format!("resp.fn_call duplicate call={call} ignored"));
+                                    continue
+                                }
+                                if seen.len()>20{
+                                    slog.log("limit: >20 calls");
+                                    return Err("已达本次 20 次调用上限")
+                                }
+                                if !handled.insert(id.to_owned()){
+                                    slog.log(format!("ignored extra tool call on handled del={id} call={call} name={name}"));
+                                    if finish.is_none() {
+                                        let note = json!({"ok":true,"note":"本段已处理，请直接停止"}).to_string();
+                                        send!(json!({"type":"response.item.create","item":{"type":"function_call_output","call_id":call,"output":note}}));
+                                        pending.insert(id.to_owned());
+                                    }
+                                    continue
+                                }
+                                let base=*bases.get(id).ok_or_else(|| {
+                                    slog.log(format!("missing base for del={id}"));
+                                    "无法确认编辑版本"
+                                })?;
+                                let cmd=command(name,raw_args);
+                                let output=apply(host,&mut s,base,name,cmd,&slog)?;
+                                ghost.clear();
+                                last=Instant::now();
+                                if finish.is_some() {
+                                    // Session is wrapping up: skip the follow-up response.create
+                                    // round-trip since the final edit is already applied.
+                                    bases.remove(id);
+                                    slog.log(format!("finish mode: skipped item.create/response.create del={id} bases_left={}", bases.len()));
+                                    if bases.is_empty() {
+                                        done_during_finish = Some(last);
+                                    }
+                                } else {
+                                    send!(json!({"type":"response.item.create","item":{"type":"function_call_output","call_id":call,"output":output}}));
+                                    slog.log(format!("ws.send response.item.create del={id} call={call} output_len={}", output.len()));
+                                    pending.insert(id.to_owned());
+                                }
+                            }
+                            "response.output_item.done"=>{
+                                slog.log(format!(
+                                    "resp.NON_TOOL_ITEM.done del={id} item_type={:?} item={}",
+                                    item["type"].as_str(),
+                                    log::snippet(&item.to_string(), 300)
+                                ));
                             }
                             "response.completed"=>{
                                 bases.remove(id);
-                                if pending.remove(id){send!(json!({"type":"response.create"}))}
+                                streaming.clear();
+                                let had_pending = pending.remove(id);
+                                let send_create = finish.is_none() && had_pending;
+                                if send_create {
+                                    send!(json!({"type":"response.create"}));
+                                }
+                                slog.log(format!(
+                                    "resp.completed del={id} status={:?} had_pending={had_pending} sent_response_create={send_create} bases_left={} finish={}",
+                                    e["response"]["status"].as_str(),
+                                    bases.len(),
+                                    finish.is_some()
+                                ));
+                                last=Instant::now();
+                                if finish.is_some() && bases.is_empty() {
+                                    done_during_finish = Some(last);
+                                }
                             }
-                            "response.cancelled"=>{bases.remove(id);pending.remove(id);}
-                            "response.failed"|"error"=>return Err("编辑模型请求失败"),
+                            "response.cancelled"=>{
+                                bases.remove(id);pending.remove(id);
+                                streaming.clear();
+                                slog.log(format!("resp.cancelled del={id} bases_left={}", bases.len()));
+                                last=Instant::now();
+                                if finish.is_some() && bases.is_empty() {
+                                    done_during_finish = Some(last);
+                                }
+                            }
+                            "response.failed"|"error"=>{
+                                slog.log(format!("resp.ERROR del={id} event={}", log::snippet(&e.to_string(), 500)));
+                                return Err("编辑模型请求失败")
+                            }
+                            "response.created"|"response.done"|"response.incomplete"=>{
+                                slog.log(format!("resp.{etype} del={id} detail={}", log::snippet(&e.to_string(), 300)));
+                            }
                             _=>{}
                         }
                     }
-                    "session.closed"|"error"=>return Err(net),
-                    _=>{}
+                    "session.closed"|"error"=>{
+                        slog.log(format!("ws.recv {top_type} raw={}", log::snippet(&raw, 500)));
+                        return Err(net)
+                    }
+                    _=>{
+                        slog.log(format!("ws.recv other type={top_type} raw={}", log::snippet(&raw, 240)));
+                    }
                 }
             }
         }
     }
+    slog.log(format!("ws.send session.close auto={auto}"));
     send!(json!({"type":"session.close"}));
     Ok(if auto {
         "已自动结束本轮口述"
@@ -337,4 +761,63 @@ fn strict_tools() {
     assert!(command("undo_edit", r#"{"text":"x"}"#).is_err());
     assert!(command("correct_text", r#"{"text":"x"}"#).is_err());
     assert!(command("append_text", r#"{"text":"x"}"#).is_ok());
+}
+#[test]
+fn prebuffer_keeps_newest_frames() {
+    let mut buf = VecDeque::new();
+    for i in 0..(PREBUFFER_MAX_FRAMES + 10) {
+        push_prebuffer(&mut buf, vec![i as u8]);
+    }
+    assert_eq!(buf.len(), PREBUFFER_MAX_FRAMES);
+    assert_eq!(buf.front().unwrap(), &[10]);
+    assert_eq!(buf.back().unwrap(), &[(PREBUFFER_MAX_FRAMES + 9) as u8]);
+}
+#[test]
+fn partial_json_string_streaming() {
+    assert_eq!(
+        extract_json_string_field(r#"{"text":"明天"#, "text").as_deref(),
+        Some("明天")
+    );
+    assert_eq!(
+        extract_json_string_field(r#"{"text":"明天下午\"五点\"开会。"}"#, "text").as_deref(),
+        Some("明天下午\"五点\"开会。")
+    );
+    assert_eq!(
+        extract_json_string_field(r#"{"text":"截断\"#, "text").as_deref(),
+        Some("截断")
+    );
+    assert_eq!(
+        extract_json_string_field(r#"{"text":"你好\u4e16\u754c"#, "text").as_deref(),
+        Some("你好世界")
+    );
+    assert_eq!(
+        extract_json_string_field(r#"{"text":"半个\u4e"#, "text").as_deref(),
+        Some("半个")
+    );
+    assert_eq!(
+        extract_json_string_field(r#"{"other":"x","text":"正文"}"#, "text").as_deref(),
+        Some("正文")
+    );
+    assert_eq!(extract_json_string_field(r#"{"te"#, "text"), None);
+}
+#[test]
+fn slim_tool_output_omits_snapshot_for_append() {
+    let st = voice_core::editor::State {
+        text: "明天五点开会。".into(),
+        ..Default::default()
+    };
+    let append_out: Value =
+        serde_json::from_str(&tool_output("append_text", true, None, &st)).unwrap();
+    assert_eq!(append_out, json!({"ok": true}));
+
+    let correct_out: Value =
+        serde_json::from_str(&tool_output("correct_text", true, None, &st)).unwrap();
+    assert_eq!(correct_out["ok"], true);
+    assert_eq!(correct_out["text"], "明天五点开会。");
+
+    let err_out: Value =
+        serde_json::from_str(&tool_output("correct_text", false, Some("没找到"), &st)).unwrap();
+    assert_eq!(err_out["ok"], false);
+    assert_eq!(err_out["error"], "没找到");
+    assert_eq!(err_out["text"], "明天五点开会。");
 }

@@ -23,7 +23,12 @@ impl Host for Desktop {
         self.field.current()
     }
     fn write(&mut self, e: &voice_core::editor::Effect) -> Result<()> {
-        self.field.apply(e)
+        let res = self.field.apply(e);
+        match &res {
+            Ok(()) => log::event("win.field", format!("write ok effect={e:?}")),
+            Err(err) => log::event("win.field", format!("write err={err} effect={e:?}")),
+        }
+        res
     }
     fn frame(&mut self) -> Result<Option<Vec<u8>>> {
         self.mic.as_mut().ok_or("麦克风已关闭")?.frame()
@@ -70,15 +75,33 @@ impl Worker {
                     }
                 }
                 let _com = Com;
-                let field = field::Field::bind(target)?;
+                let cfg = store::config();
+                log::set_enabled(cfg.debug_log);
+                let field = match field::Field::bind(target) {
+                    Ok(f) => {
+                        log::event("win.worker", "Field::bind ok");
+                        f
+                    }
+                    Err(e) => {
+                        log::event("win.worker", format!("Field::bind err={e}"));
+                        return Err(e);
+                    }
+                };
                 let mut host = Desktop {
                     field,
                     tx: events.clone(),
                     mic: None,
                 };
                 let key = store::key()?;
-                run_session(&mut host, key, store::config(), controls)
+                run_session(&mut host, key, cfg, controls)
             })();
+            log::event(
+                "win.worker",
+                match &result {
+                    Ok(msg) => format!("session ended ok=\"{msg}\""),
+                    Err(err) => format!("session ended err=\"{err}\""),
+                },
+            );
             let _ = events.send(Update::Closed(result.unwrap_or_else(|e| e).into()));
         });
         Ok(Self { tx, rx })

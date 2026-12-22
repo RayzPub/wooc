@@ -98,6 +98,7 @@ unsafe fn setup(h: HWND, id: usize) -> Result<bool> {
             let cfg = Config {
                 model: get(1),
                 play_replies: SendMessageW(GetDlgItem(h, 4), BM_GETCHECK, 0, 0) == 1,
+                debug_log: SendMessageW(GetDlgItem(h, 8), BM_GETCHECK, 0, 0) == 1,
                 reply_percent: preferences::value(h, 5),
                 idle_secs: preferences::value(h, 6),
                 limit_secs: preferences::value(h, 7),
@@ -111,6 +112,7 @@ unsafe fn setup(h: HWND, id: usize) -> Result<bool> {
                 store::key()?;
             }
             store::save("settings", &cfg)?;
+            log::set_enabled(cfg.debug_log);
         }
         11 => {
             if MessageBoxW(

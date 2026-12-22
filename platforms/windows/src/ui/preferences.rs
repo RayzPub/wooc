@@ -96,7 +96,17 @@ pub(super) unsafe fn create(h: HWND) -> HFONT {
         "播放 Live 语音回复",
         28,
         250,
-        200,
+        180,
+        26,
+        BS_AUTOCHECKBOX as u32,
+    );
+    child(
+        8,
+        "BUTTON",
+        "记录诊断日志",
+        226,
+        250,
+        146,
         26,
         BS_AUTOCHECKBOX as u32,
     );
@@ -135,6 +145,7 @@ pub(super) unsafe fn show(h: HWND) {
     let cfg = store::config();
     SetWindowTextW(GetDlgItem(h, 1), w(&cfg.model).as_ptr());
     SendMessageW(GetDlgItem(h, 4), BM_SETCHECK, cfg.play_replies as usize, 0);
+    SendMessageW(GetDlgItem(h, 8), BM_SETCHECK, cfg.debug_log as usize, 0);
     load_sliders(h, &cfg);
     ShowWindow(GetDlgItem(h, 11), if stored { SW_SHOW } else { SW_HIDE });
     let hint = if stored {
@@ -387,7 +398,7 @@ fn settings_preview() {
         assert!(!bm.is_null());
         let old = SelectObject(dc, bm);
         draw(h, dc);
-        for id in [1, 3, 4, 5, 6, 7, 10, 11, 100] {
+        for id in [1, 3, 4, 8, 5, 6, 7, 10, 11, 100] {
             let saved = SaveDC(dc);
             let child = GetDlgItem(h, id);
             let mut p: POINT = zeroed();

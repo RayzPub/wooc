@@ -112,8 +112,13 @@ fn eagerness_defaults_to_dictation_and_round_trips() {
     let mut cfg: Config =
         serde_json::from_str(r#"{"model":"gpt-live-1.2","editor":"gpt-6-luna"}"#).unwrap();
     assert_eq!(
-        (cfg.reply_percent, cfg.idle_secs, cfg.limit_secs),
-        (0, 12, 120)
+        (
+            cfg.reply_percent,
+            cfg.idle_secs,
+            cfg.limit_secs,
+            cfg.debug_log
+        ),
+        (0, 12, 120, false)
     );
     let old: Config = serde_json::from_str(
         r#"{"model":"gpt-live-1.2","editor":"gpt-6-luna","speech_eagerness":"medium"}"#,
@@ -160,7 +165,7 @@ fn live_delegates_to_editor() {
         assert!(rules.contains("口水词"));
         assert!(rules.contains("逐字记录"));
         assert!(rules.contains("只写最终版本"));
-        assert!(rules.contains("先等下文"));
+        assert!(rules.contains("立即委托编辑后端"));
     }
     assert_eq!(
         live["session"]["delegation"]["responses"]["tools"][0]["name"],
@@ -179,7 +184,29 @@ fn live_delegates_to_editor() {
             .len(),
         8
     );
+    assert_eq!(
+        live["session"]["delegation"]["responses"]["reasoning"]["effort"],
+        "low"
+    );
     assert_eq!(live["session"]["audio"]["format"]["rate"], 24000);
+    for (editor, expected) in [
+        ("gpt-6-luna", Some("low")),
+        ("gpt-5.4-nano", Some("low")),
+        ("gpt-5-mini", Some("low")),
+        ("gpt-6-astra", Some("low")),
+        ("gpt-4.1-mini", None),
+    ] {
+        let cfg = Config {
+            editor: editor.into(),
+            ..Config::default()
+        };
+        let req = cfg.start().unwrap();
+        assert_eq!(
+            req["session"]["delegation"]["responses"]["reasoning"]["effort"].as_str(),
+            expected,
+            "{editor}"
+        );
+    }
     c.editor.clear();
     assert!(c.start().is_err());
     c.editor = "gpt-6-luna".into();

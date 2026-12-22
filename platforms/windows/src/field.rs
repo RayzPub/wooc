@@ -279,27 +279,43 @@ impl Automation {
 
 type Snapshot = (Vec<u16>, usize, usize);
 
+fn is_placeholder_newline(buf: &[u16]) -> bool {
+    matches!(buf, [10] | [13] | [13, 10])
+}
+
 // UI Automation reads the document and selection in separate calls. A write
 // can land between them, producing a transiently inconsistent snapshot.
 // Retry observations only; never replay a selection or a keystroke.
-fn confirm(
-    text: &[u16],
+fn confirm_any(
+    candidates: &[&[u16]],
     positions: &[(usize, usize)],
     mut observe: impl FnMut() -> Option<Option<Snapshot>>,
     mut retry: impl FnMut() -> bool,
-) -> Option<(usize, usize)> {
+) -> Option<(usize, usize, usize)> {
     loop {
         // Outer None means we lost the target; inner None means the same
         // control has not published a coherent text/selection pair yet.
         if let Some((body, start, end)) = observe()? {
-            if body == text && positions.contains(&(start, end)) {
-                return Some((start, end));
+            if positions.contains(&(start, end)) {
+                if let Some(idx) = candidates.iter().position(|c| *c == body.as_slice()) {
+                    return Some((idx, start, end));
+                }
             }
         }
         if !retry() {
             return None;
         }
     }
+}
+
+#[cfg(test)]
+fn confirm(
+    text: &[u16],
+    positions: &[(usize, usize)],
+    observe: impl FnMut() -> Option<Option<Snapshot>>,
+    retry: impl FnMut() -> bool,
+) -> Option<(usize, usize)> {
+    confirm_any(&[text], positions, observe, retry).map(|(_, start, end)| (start, end))
 }
 
 pub struct Field {
@@ -407,15 +423,15 @@ impl Field {
         }
         Some((body, i, j))
     }
-    fn wait(
+    fn wait_any(
         &self,
-        text: &[u16],
+        candidates: &[&[u16]],
         positions: &[(usize, usize)],
         millis: u64,
-    ) -> Option<(usize, usize)> {
+    ) -> Option<(usize, usize, usize)> {
         let deadline = Instant::now() + Duration::from_millis(millis);
-        confirm(
-            text,
+        confirm_any(
+            candidates,
             positions,
             || {
                 let snapshot = self.read();
@@ -429,6 +445,15 @@ impl Field {
                 true
             },
         )
+    }
+    fn wait(
+        &self,
+        text: &[u16],
+        positions: &[(usize, usize)],
+        millis: u64,
+    ) -> Option<(usize, usize)> {
+        self.wait_any(&[text], positions, millis)
+            .map(|(_, start, end)| (start, end))
     }
     fn select(&self, body: &[u16], i: usize, j: usize) -> Option<()> {
         unsafe {
@@ -520,12 +545,42 @@ impl Field {
         }
         let pos = i + replacement.len();
         let end = base + new.len();
+        // Electron / Chromium / WebView2 contenteditable boxes often report a
+        // single placeholder newline (`\n`) when empty and drop it on first input
+        // (or re-insert it when cleared back to empty).
+        let alt_empty_drop = self.automation.is_some()
+            && self.before.is_empty()
+            && self.owned.is_empty()
+            && !new.is_empty()
+            && is_placeholder_newline(&self.after);
+        let alt_empty_restore = self.automation.is_some()
+            && self.before.is_empty()
+            && self.after.is_empty()
+            && new.is_empty();
+        let empty_newline: [u16; 1] = [10];
+        let mut candidates: Vec<&[u16]> = vec![result.as_slice()];
+        if alt_empty_drop {
+            candidates.push(new.as_slice());
+        } else if alt_empty_restore {
+            candidates.push(&empty_newline);
+        }
         // Some controls restore the end of the dictated span themselves
         // after a mid-sentence correction. Both positions require exact text.
-        let Some((actual, _)) = self.wait(&result, &[(pos, pos), (end, end)], 550) else {
+        let Some((matched, actual, _)) = self.wait_any(&candidates, &[(pos, pos), (end, end)], 550)
+        else {
             // Diagnose only. The host may have consumed part of SendInput;
             // repeating it could duplicate text or overwrite a user edit.
             if let Some((body, x, y)) = self.read() {
+                log::event(
+                    "win.field",
+                    format!(
+                        "confirm mismatch expected_len={} actual_len={} sel=({x},{y}) want_pos=({pos},{end}) same_body={} uia={}",
+                        result.len(),
+                        body.len(),
+                        body == result,
+                        self.automation.is_some()
+                    ),
+                );
                 if body == result {
                     return Err("文字已写入，但未能确认光标位置，已停止");
                 }
@@ -536,11 +591,30 @@ impl Field {
                 {
                     return Err("输入框只接收了部分文字，请核对最后一句");
                 }
+            } else {
+                log::event(
+                    "win.field",
+                    format!(
+                        "confirm read=None current={} expected_len={} uia={}",
+                        self.current(),
+                        result.len(),
+                        self.automation.is_some()
+                    ),
+                );
             }
             return Err("写入后未能确认正文和光标，请核对最后一句");
         };
+        let confirmed_body: &[u16] = if matched == 1 && alt_empty_drop {
+            self.after.clear();
+            new.as_slice()
+        } else if matched == 1 && alt_empty_restore {
+            self.after = vec![10];
+            &empty_newline
+        } else {
+            result.as_slice()
+        };
         if actual != end {
-            self.select(&result, end, end)
+            self.select(confirmed_body, end, end)
                 .ok_or("已改写，但未能将光标移回口述末尾")?
         }
         self.owned = next.into();
@@ -616,6 +690,19 @@ fn never_accept_unrelated_edits_or_lost_focus() {
         ),
         None
     );
+}
+#[test]
+fn placeholder_newline_dropped_on_first_write() {
+    let typed: Vec<u16> = "在测试一下效果怎么样。".encode_utf16().collect();
+    let with_nl = [&typed[..], &[10]].concat();
+    let mut updates = [Some((typed.clone(), typed.len(), typed.len()))].into_iter();
+    let matched = confirm_any(
+        &[&with_nl, &typed],
+        &[(typed.len(), typed.len())],
+        || Some(updates.next().flatten()),
+        || false,
+    );
+    assert_eq!(matched, Some((1, typed.len(), typed.len())));
 }
 #[test]
 fn utf16_diff() {
