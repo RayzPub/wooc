@@ -1,16 +1,18 @@
 import UIKit
 import AVFoundation
+import Security
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
-    private let live = LiveSession()
+    private let live = LiveSession(audio: NativeAudioSource())
     private let workspace = WorkspaceController()
     private var prefix = ""
     private var key = ""
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        key = KeyStore.load()
         workspace.draft.wave.addTarget(self, action: #selector(toggle), for: .touchUpInside)
         workspace.draft.copyButton.addTarget(self, action: #selector(copyDraft), for: .touchUpInside)
         workspace.draft.settingsButton.addTarget(self, action: #selector(configure), for: .touchUpInside)
@@ -61,7 +63,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 #endif
     @objc private func configure() {
-        let alert = UIAlertController(title: "GPT Live", message: "请输入个人 OpenAI API Key，仅保留到应用进程退出。开启后麦克风音频和本轮草稿会发送至 OpenAI，按 API 用量计费。每次最多 3 分钟。", preferredStyle: .alert)
+        let alert = UIAlertController(
+            title: "GPT Live",
+            message: "请输入个人 OpenAI API Key，将加密保存在本机钥匙串并与 wooc 键盘共享。开启听写后，麦克风音频和本轮草稿会发送至 OpenAI，按 API 用量计费。每次最多 3 分钟。",
+            preferredStyle: .alert
+        )
         alert.addTextField {
             $0.isSecureTextEntry = true
             $0.placeholder = "OpenAI API Key"
@@ -76,10 +82,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 return
             }
             self?.key = value
+            let saved = KeyStore.save(value)
+            let status = saved == errSecSuccess
+                ? "密钥已保存（主应用与键盘共用）。首次使用键盘听写请先点一次波形授权麦克风，并在系统设置开启键盘「允许完全访问」。"
+                : "密钥已保存在主应用内存（共享钥匙串写入失败：\(saved)），轻点波形开始听写"
             let text = self?.workspace.draft.editor.text ?? ""
             self?.workspace.apply(
                 draft: text,
-                status: "密钥已临时保存，轻点波形开始听写",
+                status: status,
                 editing: true,
                 phase: .idle,
                 caption: text.isEmpty ? "轻点波形开始" : "轻点波形继续",
@@ -89,6 +99,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if !key.isEmpty {
             alert.addAction(UIAlertAction(title: "清除密钥", style: .destructive) { [weak self] _ in
                 self?.key = ""
+                KeyStore.delete()
                 self?.workspace.draft.guide.text = "已清除密钥"
             })
         }
@@ -101,6 +112,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             else { live.finish() }
             return
         }
+        if key.isEmpty { key = KeyStore.load() }
         guard !key.isEmpty else { configure(); return }
         workspace.draft.editor.resignFirstResponder()
         prefix = workspace.draft.editor.text

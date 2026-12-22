@@ -19,7 +19,7 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>点击测试麦克风后，wooc 会在本地测量 5 秒音量，不保存或上传音频。</string>
+	<string>开启键盘听写后，wooc 会将麦克风音频和本轮草稿发送至 OpenAI，用于实时听写和语音改写。</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>
@@ -31,7 +31,7 @@
 			<key>PrimaryLanguage</key>
 			<string>zh-Hans</string>
 			<key>RequestsOpenAccess</key>
-			<false/>
+			<true/>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.keyboard-service</string>

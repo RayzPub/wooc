@@ -74,7 +74,7 @@ Windows 预览版支持 **Windows x64**。需要默认录音设备、网络和�
 | [platforms/ios](platforms/ios/) | iOS 原型，包含 Swift 主应用和键盘扩展。主应用用波形开始和结束听写，并避开 iPhone Duo 的折叠区和摄像头遮挡 | [iOS 构建与测试](platforms/ios/README.md) |
 | [tests](tests/) | 共享会话测试及浏览器测试页 | [测试说明](docs/architecture.md) |
 
-桌面端共用根目录的 Cargo 工程。iOS 使用独立的 Xcode 工程，当前真实听写在主应用中运行，键盘演示默认关闭。
+桌面端共用根目录的 Cargo 工程。iOS 使用独立的 Xcode 工程，主应用和系统键盘扩展均支持 GPT Live 听写（键盘通过隐藏 `WKWebView` 采集音频并写入当前输入框，需开启「允许完全访问」），键盘演示默认关闭。
 
 ## 构建和测试
 

@@ -120,18 +120,18 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertFalse(app.buttons["试听"].exists)
         let field = app.textViews["draft"]
         field.tap()
-        let hint = app.staticTexts["请在 wooc 主应用中使用 Live 听写"]
+        let wave = app.buttons["keyboard-live-wave"]
 #if targetEnvironment(simulator)
-        if !hint.waitForExistence(timeout: 4), app.keyboards.firstMatch.exists {
+        if !wave.waitForExistence(timeout: 4), app.keyboards.firstMatch.exists {
             // The simulator can have many enabled keyboards after a restart.
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.11, dy: 0.95)).press(forDuration: 1)
             let option = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'wooc'")).firstMatch
             if option.waitForExistence(timeout: 3) { option.tap() }
         }
 #endif
-        XCTAssertTrue(hint.waitForExistence(timeout: 15), "请先启用并选中 wooc 键盘")
+        XCTAssertTrue(wave.waitForExistence(timeout: 15), "请先启用并选中 wooc 键盘")
         XCTAssertFalse(app.buttons["调试"].exists)
-        XCTAssertFalse(keyboardWave("轻点波形开始").exists)
+        XCTAssertFalse(app.buttons["示例"].exists)
         XCTAssertEqual(field.value as? String, "")
     }
 #endif

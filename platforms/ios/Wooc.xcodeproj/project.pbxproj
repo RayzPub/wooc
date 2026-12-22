@@ -17,6 +17,12 @@
 		A11C0DE0000000000000003 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C0DE0000000000000004 /* Workspace.swift */; };
 		3FA4DF230B1F156F483CC587 /* LiveSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E42F5F9F2BAEE7B9338A4C0 /* LiveSession.swift */; };
 		A11C0DE0000000000000005 /* VoiceWave.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100BC165709E764885777360 /* VoiceWave.swift */; };
+		B22C0DE00000000000000011 /* KeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22C0DE00000000000000001 /* KeyStore.swift */; };
+		B22C0DE00000000000000012 /* KeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22C0DE00000000000000001 /* KeyStore.swift */; };
+		B22C0DE00000000000000013 /* NativeAudioSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22C0DE00000000000000002 /* NativeAudioSource.swift */; };
+		B22C0DE00000000000000014 /* WebAudioSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22C0DE00000000000000003 /* WebAudioSource.swift */; };
+		B22C0DE00000000000000015 /* LiveDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34A2EA0E494856F0F9D13D8D /* LiveDraft.swift */; };
+		B22C0DE00000000000000016 /* LiveSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E42F5F9F2BAEE7B9338A4C0 /* LiveSession.swift */; };
 		837B973F7C5F3125ABDEF79A /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1081A9E2B059E6DF0079BECB /* Foundation.framework */; };
 		A49A8112EFCAF31A80AFBDC9 /* LiveDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34A2EA0E494856F0F9D13D8D /* LiveDraft.swift */; };
 		B1F4788167A7AFE3673C7C7E /* KeyboardUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2F27E675ADA3F5DEB2251A4 /* KeyboardUITests.swift */; };
@@ -75,6 +81,11 @@
 		BCAF89ADF0CA47242E0D96E8 /* WoocKeyboard.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = WoocKeyboard.plist; sourceTree = "<group>"; };
 		D2F27E675ADA3F5DEB2251A4 /* KeyboardUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = tests/KeyboardUITests.swift; sourceTree = "<group>"; };
 		ED7AD42FB2090C0169D20C67 /* WoocKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WoocKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B22C0DE00000000000000001 /* KeyStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/shared/KeyStore.swift; sourceTree = "<group>"; };
+		B22C0DE00000000000000002 /* NativeAudioSource.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/app/NativeAudioSource.swift; sourceTree = "<group>"; };
+		B22C0DE00000000000000003 /* WebAudioSource.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/keyboard/WebAudioSource.swift; sourceTree = "<group>"; };
+		B22C0DE00000000000000004 /* Wooc.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = src/app/Wooc.entitlements; sourceTree = "<group>"; };
+		B22C0DE00000000000000005 /* WoocKeyboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = src/keyboard/WoocKeyboard.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -141,6 +152,11 @@
 				D2F27E675ADA3F5DEB2251A4 /* KeyboardUITests.swift */,
 				34A2EA0E494856F0F9D13D8D /* LiveDraft.swift */,
 				5E42F5F9F2BAEE7B9338A4C0 /* LiveSession.swift */,
+				B22C0DE00000000000000001 /* KeyStore.swift */,
+				B22C0DE00000000000000002 /* NativeAudioSource.swift */,
+				B22C0DE00000000000000003 /* WebAudioSource.swift */,
+				B22C0DE00000000000000004 /* Wooc.entitlements */,
+				B22C0DE00000000000000005 /* WoocKeyboard.entitlements */,
 			);
 			sourceTree = "<group>";
 		};
@@ -283,6 +299,10 @@
 				115B85E5A702B6F1AEBBC910 /* VoiceWave.swift in Sources */,
 				115B85E5A702B6F1AEBBC911 /* DemoKeyboard.swift in Sources */,
 				D3EAB46E06EF3616FC84F1D4 /* Draft.swift in Sources */,
+				B22C0DE00000000000000012 /* KeyStore.swift in Sources */,
+				B22C0DE00000000000000014 /* WebAudioSource.swift in Sources */,
+				B22C0DE00000000000000015 /* LiveDraft.swift in Sources */,
+				B22C0DE00000000000000016 /* LiveSession.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -296,6 +316,8 @@
 				A49A8112EFCAF31A80AFBDC9 /* LiveDraft.swift in Sources */,
 				3FA4DF230B1F156F483CC587 /* LiveSession.swift in Sources */,
 				A11C0DE0000000000000005 /* VoiceWave.swift in Sources */,
+				B22C0DE00000000000000011 /* KeyStore.swift in Sources */,
+				B22C0DE00000000000000013 /* NativeAudioSource.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -322,6 +344,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = src/keyboard/WoocKeyboard.entitlements;
 				INFOPLIST_FILE = src/keyboard/WoocKeyboard.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
@@ -338,6 +361,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = src/keyboard/WoocKeyboard.entitlements;
 				INFOPLIST_FILE = src/keyboard/WoocKeyboard.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
@@ -443,6 +467,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = src/app/Wooc.entitlements;
 				INFOPLIST_FILE = src/app/Wooc.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
@@ -512,6 +537,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = src/app/Wooc.entitlements;
 				INFOPLIST_FILE = src/app/Wooc.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
