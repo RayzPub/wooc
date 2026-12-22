@@ -134,7 +134,7 @@ final class DraftPaneController: UIViewController, UITextViewDelegate {
     let guide = UILabel()
     let liveButton = UIButton(configuration: .filled())
     let copyButton = UIButton(configuration: .tinted())
-    let settingsButton = UIButton(configuration: .gray())
+    let settingsButton = UIButton(configuration: .plain())
     var onDraftChange: (() -> Void)?
     private let titleLabel = UILabel()
     private var stackBottom: NSLayoutConstraint?
@@ -146,7 +146,19 @@ final class DraftPaneController: UIViewController, UITextViewDelegate {
         titleLabel.text = "wooc"
         titleLabel.font = .preferredFont(forTextStyle: .largeTitle)
         titleLabel.adjustsFontForContentSizeCategory = true
-        let header = UIStackView(arrangedSubviews: [titleLabel, UIView()])
+        var settings = UIButton.Configuration.plain()
+        settings.image = UIImage(systemName: "gearshape")
+        settings.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .title2)
+        settings.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
+        settingsButton.configuration = settings
+        settingsButton.accessibilityLabel = "设置"
+        settingsButton.setContentHuggingPriority(.required, for: .horizontal)
+        settingsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            settingsButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            settingsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        ])
+        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), settingsButton])
         header.alignment = .center
         guide.numberOfLines = 0
         guide.font = .preferredFont(forTextStyle: .subheadline)
@@ -155,8 +167,7 @@ final class DraftPaneController: UIViewController, UITextViewDelegate {
         guide.text = "开启 Live 后可以听写、改口或提问。结束后可复制正文。"
         liveButton.setTitle("开始 Live", for: .normal)
         copyButton.setTitle("复制", for: .normal)
-        settingsButton.setTitle("密钥", for: .normal)
-        let actions = UIStackView(arrangedSubviews: [liveButton, copyButton, settingsButton])
+        let actions = UIStackView(arrangedSubviews: [liveButton, copyButton])
         actions.spacing = 8
         liveButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
         actions.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
