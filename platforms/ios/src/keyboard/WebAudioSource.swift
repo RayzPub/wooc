@@ -6,11 +6,17 @@ import WebKit
 /// invisible WKWebView that invokes navigator.mediaDevices.getUserMedia inside
 /// WebKit's media process, resamples to 24 kHz mono PCM16LE, and streams chunks
 /// back over WKScriptMessageHandler.
+///
+/// The WKWebView page can be pre-warmed via `prepare()` when the keyboard
+/// appears (without touching the microphone) and kept warm across consecutive
+/// dictation turns to eliminate WebKit cold-start latency.
 @MainActor
 final class WebAudioSource: NSObject, LiveAudioSource {
     private static let handlerName = "woocMic"
     private weak var hostView: UIView?
     private var webView: WKWebView?
+    private var isPageLoaded = false
+    private var startRequested = false
     private var startContinuation: CheckedContinuation<Void, Error>?
     private var startTimer: Task<Void, Never>?
     private var onPacket: (@Sendable (Data, CGFloat) -> Void)?
@@ -21,21 +27,9 @@ final class WebAudioSource: NSObject, LiveAudioSource {
         super.init()
     }
 
-    func requestPermission() async -> Bool {
-        // WebKit enforces the containing app's microphone permission when
-        // getUserMedia runs; surface NotAllowedError during start().
-        true
-    }
-
-    func start(onPacket: @escaping @Sendable (Data, CGFloat) -> Void,
-               onError: @escaping @MainActor (String) -> Void) async throws {
-        stop()
-        guard let host = hostView else {
-            throw AudioCaptureError.failed("键盘视图尚未就绪")
-        }
-        self.onPacket = onPacket
-        self.onError = onError
-
+    /// Preloads the invisible WKWebView page without requesting microphone access.
+    func prepare() {
+        guard webView == nil, let host = hostView else { return }
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
@@ -50,14 +44,45 @@ final class WebAudioSource: NSObject, LiveAudioSource {
         web.navigationDelegate = self
         host.addSubview(web)
         self.webView = web
+        self.isPageLoaded = false
+        web.loadHTMLString(Self.page, baseURL: URL(string: "https://wooc.invalid/"))
+    }
+
+    func requestPermission() async -> Bool {
+        // WebKit enforces the containing app's microphone permission when
+        // getUserMedia runs; surface NotAllowedError during start().
+        true
+    }
+
+    func start(onPacket: @escaping @Sendable (Data, CGFloat) -> Void,
+               onError: @escaping @MainActor (String) -> Void) async throws {
+        stop()
+        guard hostView != nil else {
+            throw AudioCaptureError.failed("键盘视图尚未就绪")
+        }
+        self.onPacket = onPacket
+        self.onError = onError
+        self.startRequested = true
+
+        if webView == nil {
+            prepare()
+        }
+        guard let web = webView else {
+            self.onPacket = nil
+            self.onError = nil
+            self.startRequested = false
+            throw AudioCaptureError.failed("录音组件初始化失败")
+        }
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             self.startContinuation = continuation
             self.startTimer = Task { [weak self] in
                 do { try await Task.sleep(nanoseconds: 12_000_000_000) } catch { return }
-                self?.failStart("麦克风启动超时，请先在 wooc 主应用授权麦克风")
+                self?.failStart("麦克风启动超时，请先在 wooc 主应用授权麦克风", resetWebView: true)
             }
-            web.loadHTMLString(Self.page, baseURL: URL(string: "https://wooc.invalid/"))
+            if self.isPageLoaded {
+                web.evaluateJavaScript("window.startMic?.()")
+            }
         }
     }
 
@@ -66,7 +91,10 @@ final class WebAudioSource: NSObject, LiveAudioSource {
         // playback does not disturb WebKit microphone routing.
     }
 
+    /// Stops microphone capture and releases the audio stream while keeping the
+    /// warmed WKWebView process ready for the next turn.
     func stop() {
+        startRequested = false
         startTimer?.cancel()
         startTimer = nil
         if let pending = startContinuation {
@@ -75,12 +103,22 @@ final class WebAudioSource: NSObject, LiveAudioSource {
         }
         onPacket = nil
         onError = nil
+        if isPageLoaded {
+            webView?.evaluateJavaScript("window.stopMic?.()")
+        }
+    }
+
+    /// Fully destroys the WKWebView (called when the keyboard disappears).
+    func teardown() {
+        stop()
         teardownWebView()
     }
 
     private func teardownWebView() {
         guard let web = webView else { return }
         webView = nil
+        isPageLoaded = false
+        startRequested = false
         web.evaluateJavaScript("window.stopMic?.()")
         web.configuration.userContentController.removeScriptMessageHandler(forName: Self.handlerName)
         web.uiDelegate = nil
@@ -89,6 +127,7 @@ final class WebAudioSource: NSObject, LiveAudioSource {
     }
 
     private func succeedStart() {
+        startRequested = false
         startTimer?.cancel()
         startTimer = nil
         if let pending = startContinuation {
@@ -97,24 +136,33 @@ final class WebAudioSource: NSObject, LiveAudioSource {
         }
     }
 
-    private func failStart(_ message: String) {
+    private func failStart(_ message: String, resetWebView: Bool) {
+        startRequested = false
         startTimer?.cancel()
         startTimer = nil
         let pending = startContinuation
         startContinuation = nil
         onPacket = nil
         onError = nil
-        teardownWebView()
+        if resetWebView {
+            teardownWebView()
+        } else if isPageLoaded {
+            webView?.evaluateJavaScript("window.stopMic?.()")
+        }
         pending?.resume(throwing: AudioCaptureError.failed(message))
     }
 
-    private func reportRuntimeError(_ message: String) {
+    private func reportRuntimeError(_ message: String, resetWebView: Bool) {
         if startContinuation != nil {
-            failStart(message)
+            failStart(message, resetWebView: resetWebView)
             return
         }
         let errorHandler = onError
-        stop()
+        if resetWebView {
+            teardown()
+        } else {
+            stop()
+        }
         errorHandler?(message)
     }
 
@@ -135,7 +183,7 @@ final class WebAudioSource: NSObject, LiveAudioSource {
         case "error":
             let name = body["name"] as? String ?? ""
             let detail = body["message"] as? String ?? ""
-            reportRuntimeError(Self.friendlyError(name: name, detail: detail))
+            reportRuntimeError(Self.friendlyError(name: name, detail: detail), resetWebView: false)
         default:
             break
         }
@@ -164,6 +212,24 @@ final class WebAudioSource: NSObject, LiveAudioSource {
     (() => {
       const TARGET_RATE = 24000;
       const CHUNK_SAMPLES = 2400;
+      const WORKLET_CODE =
+        'class WoocMicProcessor extends AudioWorkletProcessor {' +
+        '  process(inputs) {' +
+        '    const ch = inputs[0] && inputs[0][0];' +
+        '    if (ch && ch.length) {' +
+        '      const copy = new Float32Array(ch.length);' +
+        '      copy.set(ch);' +
+        '      this.port.postMessage(copy.buffer, [copy.buffer]);' +
+        '    }' +
+        '    return true;' +
+        '  }' +
+        '}' +
+        'registerProcessor("wooc-mic", WoocMicProcessor);';
+      let workletBlobUrl = null;
+      try {
+        workletBlobUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }));
+      } catch (_) {}
+
       let stream = null;
       let ctx = null;
       let source = null;
@@ -238,6 +304,7 @@ final class WebAudioSource: NSObject, LiveAudioSource {
       };
 
       window.startMic = async () => {
+        window.stopMic();
         stopped = false;
         try {
           if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -270,24 +337,9 @@ final class WebAudioSource: NSObject, LiveAudioSource {
           const push = createResampler(ctx.sampleRate);
 
           let attached = false;
-          if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
-            let blobUrl = null;
+          if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined' && workletBlobUrl) {
             try {
-              const workletCode =
-                'class WoocMicProcessor extends AudioWorkletProcessor {' +
-                '  process(inputs) {' +
-                '    const ch = inputs[0] && inputs[0][0];' +
-                '    if (ch && ch.length) {' +
-                '      const copy = new Float32Array(ch.length);' +
-                '      copy.set(ch);' +
-                '      this.port.postMessage(copy.buffer, [copy.buffer]);' +
-                '    }' +
-                '    return true;' +
-                '  }' +
-                '}' +
-                'registerProcessor("wooc-mic", WoocMicProcessor);';
-              blobUrl = URL.createObjectURL(new Blob([workletCode], { type: 'application/javascript' }));
-              await ctx.audioWorklet.addModule(blobUrl);
+              await ctx.audioWorklet.addModule(workletBlobUrl);
               if (stopped) { window.stopMic(); return; }
               const worklet = new AudioWorkletNode(ctx, 'wooc-mic', {
                 numberOfInputs: 1,
@@ -301,8 +353,6 @@ final class WebAudioSource: NSObject, LiveAudioSource {
               attached = true;
             } catch (_) {
               attached = false;
-            } finally {
-              if (blobUrl) URL.revokeObjectURL(blobUrl);
             }
           }
 
@@ -357,22 +407,37 @@ extension WebAudioSource: WKUIDelegate, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard self.webView === webView else { return }
-        webView.evaluateJavaScript("window.startMic?.()")
+        isPageLoaded = true
+        if startRequested {
+            webView.evaluateJavaScript("window.startMic?.()")
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard self.webView === webView else { return }
-        failStart("录音组件加载失败")
+        if startContinuation != nil {
+            failStart("录音组件加载失败", resetWebView: true)
+        } else {
+            teardownWebView()
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard self.webView === webView else { return }
-        failStart("录音组件加载失败")
+        if startContinuation != nil {
+            failStart("录音组件加载失败", resetWebView: true)
+        } else {
+            teardownWebView()
+        }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard self.webView === webView else { return }
-        reportRuntimeError("录音进程异常退出，请重试")
+        if startContinuation != nil || onError != nil {
+            reportRuntimeError("录音进程异常退出，请重试", resetWebView: true)
+        } else {
+            teardownWebView()
+        }
     }
 }
 

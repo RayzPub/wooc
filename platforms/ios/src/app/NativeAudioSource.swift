@@ -46,8 +46,10 @@ final class NativeAudioSource: LiveAudioSource {
     private var speaker: ReplyPlayer?
 
     func requestPermission() async -> Bool {
-        await withCheckedContinuation { continuation in
-            AVAudioSession.sharedInstance().requestRecordPermission { granted in
+        let session = AVAudioSession.sharedInstance()
+        if session.recordPermission == .granted { return true }
+        return await withCheckedContinuation { continuation in
+            session.requestRecordPermission { granted in
                 continuation.resume(returning: granted)
             }
         }

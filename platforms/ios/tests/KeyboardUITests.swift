@@ -58,15 +58,16 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(wave.label, "轻点波形开始")
         XCTAssertFalse(app.staticTexts["本轮"].exists)
         XCTAssertFalse(app.buttons["复制"].exists)
-        XCTAssertFalse(app.buttons["设置"].exists)
         XCTAssertFalse(app.buttons["开始 Live"].exists)
-        app.buttons["密钥"].tap()
-        let alert = app.alerts["GPT Live"]
-        XCTAssertTrue(alert.secureTextFields.firstMatch.waitForExistence(timeout: 10))
-        alert.buttons["取消"].tap()
+        app.buttons["设置"].tap()
+        XCTAssertTrue(app.secureTextFields["settings-api-key"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.sliders["settings-reply-percent"].exists)
+        XCTAssertTrue(app.sliders["settings-idle-secs"].exists)
+        XCTAssertTrue(app.sliders["settings-limit-secs"].exists)
+        app.navigationBars["设置"].buttons["取消"].tap()
         wave.tap()
-        XCTAssertTrue(alert.secureTextFields.firstMatch.waitForExistence(timeout: 10))
-        alert.buttons["取消"].tap()
+        XCTAssertTrue(app.secureTextFields["settings-api-key"].waitForExistence(timeout: 10))
+        app.navigationBars["设置"].buttons["取消"].tap()
         XCTAssertTrue(wave.waitForExistence(timeout: 5))
     }
 

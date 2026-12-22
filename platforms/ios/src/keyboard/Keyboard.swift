@@ -2,21 +2,17 @@ import UIKit
 
 #if !(DEBUG && WOOC_DEMO)
 final class Keyboard: UIInputViewController {
-    private static let pendingDraftKey = "wooc.keyboard.pendingDraft"
+    private static let legacyPendingDraftKey = "wooc.keyboard.pendingDraft"
 
-    private lazy var live = LiveSession(audio: WebAudioSource(hostView: view))
-    private var draftText = ""
-    private var prefix = ""
+    private lazy var webAudio = WebAudioSource(hostView: view)
+    private lazy var live = LiveSession(audio: webAudio, sourceTag: "KB")
     private var statusMessage = ""
     private var hasStoredKey = false
 
     private let panel = UIStackView()
     private let statusLabel = UILabel()
-    private let review = UIStackView()
-    private let preview = UILabel()
-    private let clearButton = UIButton(type: .system)
-    private let writeButton = UIButton(type: .system)
     private let backspaceButton = UIButton(type: .system)
+    private let dismissButton = UIButton(type: .system)
     private let voice = VoiceWave()
 
     private var keyboardHeight: NSLayoutConstraint?
@@ -26,13 +22,11 @@ final class Keyboard: UIInputViewController {
     private let accent = UIColor { $0.userInterfaceStyle == .dark
         ? UIColor(red: 0.34, green: 0.48, blue: 1, alpha: 1)
         : UIColor(red: 0.20, green: 0.32, blue: 0.87, alpha: 1) }
-    private let surface = UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(white: 0.22, alpha: 1) : .white }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         hasDictationKey = true
-        draftText = UserDefaults.standard.string(forKey: Self.pendingDraftKey) ?? ""
+        UserDefaults.standard.removeObject(forKey: Self.legacyPendingDraftKey)
         hasStoredKey = !KeyStore.load().isEmpty
 
         let mark = UIImageView(image: UIImage(systemName: "waveform"))
@@ -52,7 +46,13 @@ final class Keyboard: UIInputViewController {
         backspaceButton.addTarget(self, action: #selector(deleteBackwardTapped), for: .touchUpInside)
         backspaceButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
 
-        let header = UIStackView(arrangedSubviews: [mark, brand, UIView(), backspaceButton])
+        dismissButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
+        dismissButton.tintColor = .label
+        dismissButton.accessibilityLabel = "收起键盘"
+        dismissButton.addTarget(self, action: #selector(dismissKeyboardTapped), for: .touchUpInside)
+        dismissButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
+
+        let header = UIStackView(arrangedSubviews: [mark, brand, UIView(), backspaceButton, dismissButton])
         header.spacing = 6
         header.alignment = .center
         header.isLayoutMarginsRelativeArrangement = true
@@ -70,37 +70,10 @@ final class Keyboard: UIInputViewController {
 
         statusLabel.font = .systemFont(ofSize: 13)
         statusLabel.textColor = .secondaryLabel
-        statusLabel.numberOfLines = 2
+        statusLabel.numberOfLines = 1
         statusLabel.lineBreakMode = .byTruncatingTail
-
-        preview.numberOfLines = 3
-        preview.font = .systemFont(ofSize: 15, weight: .medium)
-        preview.textColor = .label
-        preview.adjustsFontSizeToFitWidth = true
-        preview.minimumScaleFactor = 0.85
-        preview.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        clearButton.setImage(UIImage(systemName: "xmark.circle"), for: .normal)
-        clearButton.tintColor = .secondaryLabel
-        clearButton.accessibilityLabel = "清空"
-        clearButton.addTarget(self, action: #selector(clearDraft), for: .touchUpInside)
-        clearButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
-
-        writeButton.configuration = .filled()
-        writeButton.tintColor = accent
-        writeButton.setTitle("写入", for: .normal)
-        writeButton.addTarget(self, action: #selector(commitDraft), for: .touchUpInside)
-        writeButton.widthAnchor.constraint(equalToConstant: 68).isActive = true
-
-        review.addArrangedSubview(preview)
-        review.addArrangedSubview(clearButton)
-        review.addArrangedSubview(writeButton)
-        review.alignment = .center
-        review.spacing = 6
-        review.backgroundColor = surface
-        review.layer.cornerRadius = 13
-        review.isLayoutMarginsRelativeArrangement = true
-        review.directionalLayoutMargins = .init(top: 6, leading: 12, bottom: 6, trailing: 6)
+        statusLabel.setContentHuggingPriority(.required, for: .vertical)
+        statusLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
         voice.accessibilityIdentifier = "keyboard-live-wave"
         voice.addTarget(self, action: #selector(waveTapped), for: .touchUpInside)
@@ -108,12 +81,12 @@ final class Keyboard: UIInputViewController {
         panel.axis = .vertical
         panel.spacing = 6
         panel.translatesAutoresizingMaskIntoConstraints = false
-        for item in [header, statusLabel, review, voice] {
+        for item in [header, statusLabel, voice] {
             panel.addArrangedSubview(item)
         }
         view.addSubview(panel)
 
-        let height = view.heightAnchor.constraint(equalToConstant: 210)
+        let height = view.heightAnchor.constraint(equalToConstant: 216)
         height.priority = .defaultHigh
         keyboardHeight = height
 
@@ -122,13 +95,10 @@ final class Keyboard: UIInputViewController {
         panelLeading = leading
         panelTrailing = trailing
 
-        let reviewMinHeight = review.heightAnchor.constraint(greaterThanOrEqualToConstant: 52)
-        reviewMinHeight.priority = UILayoutPriority(999)
-
         NSLayoutConstraint.activate([
             height,
-            reviewMinHeight,
             header.heightAnchor.constraint(equalToConstant: 38),
+            statusLabel.heightAnchor.constraint(equalToConstant: 22),
             leading,
             trailing,
             panel.topAnchor.constraint(equalTo: view.topAnchor, constant: 2),
@@ -138,22 +108,26 @@ final class Keyboard: UIInputViewController {
         live.levelChanged = { [weak self] level in
             self?.voice.level = level
         }
-        live.update = { [weak self] draft, status in
+        live.commitEdit = { [weak self] current, target in
+            self?.applyDirectEdit(from: current, to: target) ?? false
+        }
+        live.update = { [weak self] _, status in
             guard let self else { return }
-            self.draftText = self.prefix + draft
-            self.persistDraft()
             self.statusMessage = status
             self.refresh()
         }
 
+        if hasFullAccess {
+            webAudio.prepare()
+        }
         refresh()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         hasStoredKey = !KeyStore.load().isEmpty
-        if !live.active {
-            draftText = UserDefaults.standard.string(forKey: Self.pendingDraftKey) ?? draftText
+        if hasFullAccess {
+            webAudio.prepare()
         }
         refresh()
     }
@@ -161,8 +135,9 @@ final class Keyboard: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         if live.active {
-            live.stop("键盘已收起，草稿已保留")
+            live.stop("键盘已收起，听写已停止")
         }
+        webAudio.teardown()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -192,47 +167,43 @@ final class Keyboard: UIInputViewController {
         let key = KeyStore.load()
         hasStoredKey = !key.isEmpty
         guard !key.isEmpty else {
-            statusMessage = "未设置 API Key，请先在 wooc 主应用右上角「密钥」中保存"
+            statusMessage = "未设置 API Key，请先在 wooc 主应用右上角「设置」中保存"
             refresh()
             return
         }
-        prefix = draftText
-        live.start(key: key)
+        var settings = KeyStore.loadSettings()
+        settings.playReplies = false
+        live.start(key: key, settings: settings)
     }
 
-    @objc private func commitDraft() {
-        let text = draftText
-        guard !text.isEmpty else { return }
-        if live.active {
-            live.stop("已写入输入框")
+    private func applyDirectEdit(from current: String, to target: String) -> Bool {
+        let patch = LiveTextPatch.diff(from: current, to: target)
+        guard !patch.isEmpty else { return true }
+        let before = textDocumentProxy.documentContextBeforeInput
+        let ok = patch.canApply(beforeInput: before)
+        LiveLog.shared.append(
+            tag: "KB",
+            "directEdit del=\(patch.deleteCount) ins=\(patch.inserted.count) canApply=\(ok) before_len=\(before?.count ?? -1)",
+            flushNow: true
+        )
+        guard ok else {
+            return false
         }
-        textDocumentProxy.insertText(text)
-        prefix = ""
-        draftText = ""
-        persistDraft()
-        statusMessage = "已写入输入框"
-        refresh()
-    }
-
-    @objc private func clearDraft() {
-        guard !live.active, !draftText.isEmpty else { return }
-        prefix = ""
-        draftText = ""
-        persistDraft()
-        statusMessage = "已清空草稿"
-        refresh()
+        for _ in 0..<patch.deleteCount {
+            textDocumentProxy.deleteBackward()
+        }
+        if !patch.inserted.isEmpty {
+            textDocumentProxy.insertText(patch.inserted)
+        }
+        return true
     }
 
     @objc private func deleteBackwardTapped() {
         textDocumentProxy.deleteBackward()
     }
 
-    private func persistDraft() {
-        if draftText.isEmpty {
-            UserDefaults.standard.removeObject(forKey: Self.pendingDraftKey)
-        } else {
-            UserDefaults.standard.set(draftText, forKey: Self.pendingDraftKey)
-        }
+    @objc private func dismissKeyboardTapped() {
+        dismissKeyboard()
     }
 
     private func refresh() {
@@ -245,17 +216,23 @@ final class Keyboard: UIInputViewController {
         voice.caption.text = caption
         voice.accessibilityLabel = caption
 
-        let hasDraft = !draftText.isEmpty
-        review.isHidden = !hasDraft
-        preview.text = draftText
-        writeButton.isEnabled = hasDraft
-        clearButton.isEnabled = hasDraft && !live.active
-
-        let resolvedStatus = resolvedStatusText()
-        statusLabel.text = resolvedStatus
-        statusLabel.isHidden = resolvedStatus.isEmpty
-
+        applyStatus(resolvedStatusText())
         adaptToAvailableSpace()
+    }
+
+    private func applyStatus(_ text: String) {
+        let isStreaming = text.hasPrefix("听到 · ")
+            || text.hasPrefix("整理 · ")
+            || text.hasPrefix("助手 · ")
+        if isStreaming {
+            statusLabel.lineBreakMode = .byTruncatingHead
+            statusLabel.adjustsFontSizeToFitWidth = false
+        } else {
+            statusLabel.lineBreakMode = .byTruncatingTail
+            statusLabel.adjustsFontSizeToFitWidth = true
+            statusLabel.minimumScaleFactor = 0.85
+        }
+        statusLabel.text = text
     }
 
     private func resolvedStatusText() -> String {
@@ -266,9 +243,9 @@ final class Keyboard: UIInputViewController {
             return "需在系统设置中开启「允许完全访问」以使用跨应用语音听写"
         }
         if !hasStoredKey {
-            return "请先在 wooc 主应用右上角「密钥」中保存 API Key"
+            return "请先在 wooc 主应用右上角「设置」中保存 API Key"
         }
-        return ""
+        return "已就绪 · 边说边实时写入输入框"
     }
 
     private func waveCaption(for phase: VoiceWave.Phase) -> String {
@@ -276,7 +253,7 @@ final class Keyboard: UIInputViewController {
         case .idle:
             if !hasFullAccess { return "请开启「允许完全访问」" }
             if !hasStoredKey { return "请先在主应用设置密钥" }
-            return draftText.isEmpty ? "轻点波形开始" : "轻点波形继续"
+            return "轻点波形开始"
         case .connecting:
             return "连接中 · 轻点取消"
         case .listening:
@@ -289,13 +266,11 @@ final class Keyboard: UIInputViewController {
     private func adaptToAvailableSpace() {
         let compact = traitCollection.verticalSizeClass == .compact
         let wide = view.bounds.width >= 700
-        let hasDraft = !draftText.isEmpty
-        let hasStatus = !statusLabel.isHidden
-        let base: CGFloat = (hasDraft ? 256 : 196) + (hasStatus ? 20 : 0)
-        keyboardHeight?.constant = compact ? min(base, 176) : (wide ? base + 22 : base)
+        keyboardHeight?.constant = compact ? 168 : (wide ? 236 : 216)
 
         var leading: CGFloat = 8
         var trailing: CGFloat = 8
+#if !WOOC_SDK_BELOW_27_1
         if #available(iOS 27.1, *) {
             for region in view.reservedRegions(kind: .division).filter(\.isActive)
                 + view.reservedRegions(kind: .occlusion).filter(\.isActive) {
@@ -309,6 +284,7 @@ final class Keyboard: UIInputViewController {
                 }
             }
         }
+#endif
         panelLeading?.constant = leading
         panelTrailing?.constant = -trailing
     }
