@@ -8,6 +8,8 @@ final class Keyboard: UIInputViewController {
 
     private let panel = UIStackView()
     private var keyboardHeight: NSLayoutConstraint?
+    private var panelLeading: NSLayoutConstraint?
+    private var panelTrailing: NSLayoutConstraint?
     private let voice = VoiceWave()
     private let tools = UIStackView()
     private let review = UIStackView()
@@ -100,16 +102,25 @@ final class Keyboard: UIInputViewController {
         let height = view.heightAnchor.constraint(equalToConstant: 198)
         keyboardHeight = height
         height.priority = .defaultHigh
+        let leading = panel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 5)
+        let trailing = panel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5)
+        panelLeading = leading
+        panelTrailing = trailing
         let reviewHeight = review.heightAnchor.constraint(equalToConstant: 57)
         reviewHeight.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             height, reviewHeight,
             header.heightAnchor.constraint(equalToConstant: 40),
-            panel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 5),
-            panel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5),
+            leading,
+            trailing,
             panel.topAnchor.constraint(equalTo: view.topAnchor, constant: 2),
             panel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6)
         ])
+        refresh()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
         refresh()
     }
 
@@ -238,6 +249,10 @@ final class Keyboard: UIInputViewController {
             self?.finishProbe("超时")
         }
     }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        refresh()
+    }
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         cancelCycle()
@@ -298,7 +313,27 @@ final class Keyboard: UIInputViewController {
         tools.isHidden = !debugging
         voice.isHidden = debugging
         review.isHidden = !debugging && draft.text.isEmpty
-        keyboardHeight?.constant = debugging ? 234 : (draft.text.isEmpty ? 198 : 261)
+        let compact = traitCollection.verticalSizeClass == .compact
+        let wide = view.bounds.width >= 700
+        let base: CGFloat = debugging ? 234 : (draft.text.isEmpty ? 198 : 261)
+        keyboardHeight?.constant = compact ? min(base, 168) : (wide ? base + 24 : base)
+        var leading: CGFloat = 5
+        var trailing: CGFloat = 5
+        if #available(iOS 27.1, *) {
+            for region in view.reservedRegions(kind: .division).filter(\.isActive)
+                + view.reservedRegions(kind: .occlusion).filter(\.isActive) {
+                let frame = region.frame
+                if frame.width < frame.height {
+                    if frame.midX < view.bounds.midX {
+                        leading = max(leading, frame.maxX + 8)
+                    } else {
+                        trailing = max(trailing, view.bounds.maxX - frame.minX + 8)
+                    }
+                }
+            }
+        }
+        panelLeading?.constant = leading
+        panelTrailing?.constant = -trailing
         preview.text = draft.text.isEmpty ? "选择一项测试" : draft.text
         preview.textColor = draft.text.isEmpty ? .secondaryLabel : .label
         writeButton.isEnabled = !draft.text.isEmpty
