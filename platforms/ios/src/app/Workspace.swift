@@ -1,8 +1,9 @@
 import UIKit
 
 /// Hosts the draft and Live controls. On iOS 27.1 the two panes follow
-/// iPhone Duo poses through a split arrangement: preview on the leading side,
-/// input on the trailing side. Compact portrait keeps the input pane.
+/// the available size: regular-width landscape puts the preview on the leading
+/// side and the draft on the trailing side, regular-width portrait stacks the
+/// preview above the draft, and compact width keeps the draft alone.
 /// Earlier systems keep a stack.
 final class WorkspaceController: UIViewController {
     let draft = DraftPaneController()
@@ -10,6 +11,9 @@ final class WorkspaceController: UIViewController {
     private let fallback = UIStackView()
     private var arrangement: UIViewController?
     private var paneLayout: PaneLayout?
+    private var appliedSize: CGSize = .zero
+    private var compactPins: [NSLayoutConstraint] = []
+    private var arrangedPins: [NSLayoutConstraint] = []
 
     private enum PaneLayout: Equatable {
         case compactInput
@@ -28,12 +32,37 @@ final class WorkspaceController: UIViewController {
         draft.onDraftChange = { [weak self] in self?.refreshCompanion() }
     }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        paneLayout = nil
+        view.setNeedsLayout()
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        paneLayout = nil
+        coordinator.animate(alongsideTransition: { _ in
+            self.view.setNeedsLayout()
+        }, completion: { _ in
+            self.paneLayout = nil
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
+        })
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        paneLayout = nil
+        view.setNeedsLayout()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if #available(iOS 27.1, *) {
             updatePaneLayout()
         }
         refreshCompanion()
+        draft.setCopyVisible(!(draft.editor.text ?? "").isEmpty)
     }
 
     func apply(draft text: String, status: String, editing: Bool, liveTitle: String, settingsEnabled: Bool) {
@@ -77,15 +106,23 @@ final class WorkspaceController: UIViewController {
         let size = view.bounds.size
         guard size.width > 1, size.height > 1 else { return }
         let next: PaneLayout
-        if size.width >= 600 && size.width > size.height {
-            next = .sideBySide
-        } else if size.width >= 600 {
-            next = .stacked
-        } else {
+        if traitCollection.horizontalSizeClass != .regular {
             next = .compactInput
+        } else if size.width > size.height {
+            next = .sideBySide
+        } else {
+            next = .stacked
         }
-        guard next != paneLayout else { return }
+        guard next != paneLayout || size != appliedSize else {
+            if next != .compactInput { pinArrangedPanes() }
+            return
+        }
         paneLayout = next
+        appliedSize = size
+        if next != .compactInput {
+            hideCompactDraft()
+            clearArrangedPins()
+        }
         var split = UISplitArrangement.split
         switch next {
         case .sideBySide:
@@ -94,23 +131,90 @@ final class WorkspaceController: UIViewController {
             var preview = split.defaultViewProperties
             preview.width.minimum = .absolute(220)
             preview.width.preferred = .fractional(0.38)
+            preview.height.preferred = .fractional(1)
             split.setViewProperties(preview, for: .primary)
             var input = split.defaultViewProperties
             input.width.preferred = .fractional(0.62)
+            input.height.preferred = .fractional(1)
             input.layoutPriority = 1
             split.setViewProperties(input, for: .secondary)
+            split = split.axes(.horizontal)
             companion.setStacked(false)
         case .stacked:
             arrangement.setViewController(companion, for: .primary)
             arrangement.setViewController(draft, for: .secondary)
+            var preview = split.defaultViewProperties
+            preview.width.preferred = .fractional(1)
+            preview.height.preferred = .fractional(0.38)
+            split.setViewProperties(preview, for: .primary)
+            var input = split.defaultViewProperties
+            input.width.preferred = .fractional(1)
+            input.height.preferred = .fractional(0.62)
+            input.layoutPriority = 1
+            split.setViewProperties(input, for: .secondary)
+            split = split.axes(.vertical)
             companion.setStacked(true)
         case .compactInput:
-            arrangement.setViewController(draft, for: .primary)
-            arrangement.setViewController(companion, for: .secondary)
-            split = split.axes(.horizontal)
+            arrangement.setViewController(nil, for: .primary)
+            arrangement.setViewController(nil, for: .secondary)
             companion.setStacked(false)
         }
         arrangement.updateArrangement(split)
+        if next == .compactInput {
+            arrangement.view.isHidden = true
+            clearArrangedPins()
+            showCompactDraft()
+        } else {
+            arrangement.view.isHidden = false
+            pinArrangedPanes()
+        }
+    }
+
+    private func pinArrangedPanes() {
+        if arrangedPins.count == 8, arrangedPins.allSatisfy(\.isActive) { return }
+        clearArrangedPins()
+        for pane in [companion, draft] as [UIViewController] {
+            guard let host = pane.view.superview else { continue }
+            pane.view.translatesAutoresizingMaskIntoConstraints = false
+            arrangedPins += [
+                pane.view.topAnchor.constraint(equalTo: host.topAnchor),
+                pane.view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                pane.view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                pane.view.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+            ]
+        }
+        NSLayoutConstraint.activate(arrangedPins)
+    }
+
+    private func clearArrangedPins() {
+        NSLayoutConstraint.deactivate(arrangedPins)
+        arrangedPins = []
+    }
+
+    private func showCompactDraft() {
+        clearArrangedPins()
+        guard draft.parent !== self else { return }
+        addChild(draft)
+        draft.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(draft.view)
+        let margins = view.layoutMarginsGuide
+        compactPins = [
+            draft.view.topAnchor.constraint(equalTo: margins.topAnchor),
+            draft.view.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+            draft.view.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+            draft.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+        ]
+        NSLayoutConstraint.activate(compactPins)
+        draft.didMove(toParent: self)
+    }
+
+    private func hideCompactDraft() {
+        guard draft.parent === self else { return }
+        NSLayoutConstraint.deactivate(compactPins)
+        compactPins = []
+        draft.willMove(toParent: nil)
+        draft.view.removeFromSuperview()
+        draft.removeFromParent()
     }
 
     private func installFallback() {
@@ -147,17 +251,19 @@ final class DraftPaneController: UIViewController, UITextViewDelegate {
         titleLabel.font = .preferredFont(forTextStyle: .largeTitle)
         titleLabel.adjustsFontForContentSizeCategory = true
         var settings = UIButton.Configuration.plain()
-        settings.image = UIImage(systemName: "gearshape")
-        settings.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .title2)
-        settings.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
+        settings.title = "密钥"
+        settings.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 0)
         settingsButton.configuration = settings
-        settingsButton.accessibilityLabel = "设置"
+        settingsButton.accessibilityLabel = "密钥"
         settingsButton.setContentHuggingPriority(.required, for: .horizontal)
         settingsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
             settingsButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
             settingsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         ])
+        editor.setContentHuggingPriority(.defaultLow, for: .vertical)
+        editor.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        editor.heightAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
         let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), settingsButton])
         header.alignment = .center
         guide.numberOfLines = 0
@@ -167,9 +273,11 @@ final class DraftPaneController: UIViewController, UITextViewDelegate {
         guide.text = "开启 Live 后可以听写、改口或提问。结束后可复制正文。"
         liveButton.setTitle("开始 Live", for: .normal)
         copyButton.setTitle("复制", for: .normal)
+        copyButton.isHidden = true
         let actions = UIStackView(arrangedSubviews: [liveButton, copyButton])
         actions.spacing = 8
         liveButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        copyButton.setContentHuggingPriority(.required, for: .horizontal)
         actions.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
         editor.font = .preferredFont(forTextStyle: .title3)
         editor.adjustsFontForContentSizeCategory = true
@@ -212,14 +320,20 @@ final class DraftPaneController: UIViewController, UITextViewDelegate {
         editor.isEditable = editing
         editor.text = text
         liveButton.setTitle(liveTitle, for: .normal)
-        settingsButton.isEnabled = settingsEnabled
+        settingsButton.isHidden = !settingsEnabled
+        setCopyVisible(!text.isEmpty)
     }
 
     func setGuideHidden(_ hidden: Bool) {
         guide.isHidden = hidden
     }
 
+    func setCopyVisible(_ visible: Bool) {
+        copyButton.isHidden = !visible
+    }
+
     func textViewDidChange(_ textView: UITextView) {
+        setCopyVisible(!(textView.text ?? "").isEmpty)
         onDraftChange?()
     }
 

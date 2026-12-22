@@ -59,8 +59,9 @@ final class KeyboardUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.buttons["开始 Live"].waitForExistence(timeout: 30))
-        XCTAssertFalse(app.buttons["密钥"].exists)
-        app.buttons["设置"].tap()
+        XCTAssertFalse(app.buttons["复制"].exists)
+        XCTAssertFalse(app.buttons["设置"].exists)
+        app.buttons["密钥"].tap()
         let alert = app.alerts["GPT Live"]
         XCTAssertTrue(alert.secureTextFields.firstMatch.waitForExistence(timeout: 10))
         alert.buttons["取消"].tap()
