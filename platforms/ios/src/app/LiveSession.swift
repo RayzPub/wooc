@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 
 // Live delivers mono PCM16LE. The engine mixer resamples float audio for the current route.
 @MainActor
@@ -52,7 +53,16 @@ final class LiveSession {
     private var sessionID: UUID?
     var active: Bool { sessionID != nil }
     private(set) var finishing = false
+    private(set) var recording = false
     var update: (String, String) -> Void = { _, _ in }
+    var levelChanged: (CGFloat) -> Void = { _ in }
+
+    var phase: VoiceWave.Phase {
+        if !active { return .idle }
+        if finishing { return .finishing }
+        if !recording { return .connecting }
+        return .listening
+    }
 
     func start(key: String) {
         guard !active else { return }
@@ -161,13 +171,26 @@ final class LiveSession {
                     return buffer
                 }
                 guard status != .error, let samples = out.int16ChannelData else { sink.finish(); return }
-                if out.frameLength > 0,
-                   case .dropped = sink.yield(Data(bytes: samples[0], count: Int(out.frameLength) * 2)) {
-                    sink.finish()
+                if out.frameLength > 0 {
+                    let count = Int(out.frameLength)
+                    var energy: Float = 0
+                    for index in 0..<count {
+                        let sample = Float(Int16(littleEndian: samples[0][index])) / 32768
+                        energy += sample * sample
+                    }
+                    let level = CGFloat(min(1, sqrt(energy / Float(count)) * 6))
+                    Task { @MainActor [weak self] in
+                        guard let self, self.socket === ws, self.recording else { return }
+                        self.levelChanged(level)
+                    }
+                    if case .dropped = sink.yield(Data(bytes: samples[0], count: count * 2)) {
+                        sink.finish()
+                    }
                 }
             }
         }
         self.engine = engine
+        recording = true
         try engine.start()
         writer = Task { [weak self] in
             for await packet in packets {
@@ -195,6 +218,8 @@ final class LiveSession {
         speaker = nil
         engine?.stop()
         engine = nil
+        recording = false
+        levelChanged(0)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 

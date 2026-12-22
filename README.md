@@ -71,7 +71,7 @@ Windows 预览版支持 **Windows x64**。需要默认录音设备、网络和�
 | [src](src/) | 桌面端共享的编辑器、模型协议和 Live 会话 | 在根目录运行 `cargo test --locked` |
 | [platforms/windows](platforms/windows/) | Windows 输入框、音频、密钥存储、悬浮窗与设置 | [Windows 构建](#构建和测试) |
 | [platforms/macos](platforms/macos/) | macOS AppKit 宿主、辅助功能、音频和 Rust 桥接 | [macOS 构建与验收](docs/macos.md) |
-| [platforms/ios](platforms/ios/) | iOS 原型，包含 Swift 主应用和键盘扩展，并适配 iPhone Duo 的内外屏与折叠布局 | [iOS 构建与测试](platforms/ios/README.md) |
+| [platforms/ios](platforms/ios/) | iOS 原型，包含 Swift 主应用和键盘扩展。主应用用波形开始和结束听写，并避开 iPhone Duo 的折叠区和摄像头遮挡 | [iOS 构建与测试](platforms/ios/README.md) |
 | [tests](tests/) | 共享会话测试及浏览器测试页 | [测试说明](docs/architecture.md) |
 
 桌面端共用根目录的 Cargo 工程。iOS 使用独立的 Xcode 工程，当前真实听写在主应用中运行，键盘演示默认关闭。
