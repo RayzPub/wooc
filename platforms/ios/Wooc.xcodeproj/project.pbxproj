@@ -13,6 +13,8 @@
 		115B85E5A702B6F1AEBBC910 /* VoiceWave.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100BC165709E764885777360 /* VoiceWave.swift */; };
 		115B85E5A702B6F1AEBBC911 /* DemoKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100BC165709E764885777361 /* DemoKeyboard.swift */; };
 		2EDF3A290CB962A3423C8B94 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C5D7444EDEA19936F59BA6 /* App.swift */; };
+		A11C0DE0000000000000001 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C0DE0000000000000002 /* SceneDelegate.swift */; };
+		A11C0DE0000000000000003 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C0DE0000000000000004 /* Workspace.swift */; };
 		3FA4DF230B1F156F483CC587 /* LiveSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E42F5F9F2BAEE7B9338A4C0 /* LiveSession.swift */; };
 		837B973F7C5F3125ABDEF79A /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1081A9E2B059E6DF0079BECB /* Foundation.framework */; };
 		A49A8112EFCAF31A80AFBDC9 /* LiveDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34A2EA0E494856F0F9D13D8D /* LiveDraft.swift */; };
@@ -62,6 +64,8 @@
 		193279EC91B08CFB2AF21682 /* WoocUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WoocUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		202ADE7B31ABDCF116FC11CE /* Wooc.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Wooc.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		31C5D7444EDEA19936F59BA6 /* App.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/app/App.swift; sourceTree = "<group>"; };
+		A11C0DE0000000000000002 /* SceneDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/app/SceneDelegate.swift; sourceTree = "<group>"; };
+		A11C0DE0000000000000004 /* Workspace.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/app/Workspace.swift; sourceTree = "<group>"; };
 		34A2EA0E494856F0F9D13D8D /* LiveDraft.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/app/LiveDraft.swift; sourceTree = "<group>"; };
 		3F1FD955CB1886044DC092A0 /* Draft.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/keyboard/Draft.swift; sourceTree = "<group>"; };
 		5E42F5F9F2BAEE7B9338A4C0 /* LiveSession.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/app/LiveSession.swift; sourceTree = "<group>"; };
@@ -124,6 +128,8 @@
 				991497F31D454B2A0498EE06 /* Products */,
 				10D96AD0EF625EA785BF1E73 /* Frameworks */,
 				31C5D7444EDEA19936F59BA6 /* App.swift */,
+				A11C0DE0000000000000002 /* SceneDelegate.swift */,
+				A11C0DE0000000000000004 /* Workspace.swift */,
 				CE4E160D25BF4E8AB367BCB0 /* Assets.xcassets */,
 				6EC0D244644CBDEBC617E85F /* Wooc.plist */,
 				100BC165709E764885777354 /* Keyboard.swift */,
@@ -284,6 +290,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				2EDF3A290CB962A3423C8B94 /* App.swift in Sources */,
+				A11C0DE0000000000000001 /* SceneDelegate.swift in Sources */,
+				A11C0DE0000000000000003 /* Workspace.swift in Sources */,
 				A49A8112EFCAF31A80AFBDC9 /* LiveDraft.swift in Sources */,
 				3FA4DF230B1F156F483CC587 /* LiveSession.swift in Sources */,
 			);
