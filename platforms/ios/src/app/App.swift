@@ -11,7 +11,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        workspace.draft.liveButton.addTarget(self, action: #selector(toggle), for: .touchUpInside)
+        workspace.draft.wave.addTarget(self, action: #selector(toggle), for: .touchUpInside)
         workspace.draft.copyButton.addTarget(self, action: #selector(copyDraft), for: .touchUpInside)
         workspace.draft.settingsButton.addTarget(self, action: #selector(configure), for: .touchUpInside)
 #if DEBUG && WOOC_DEMO && !targetEnvironment(simulator)
@@ -20,13 +20,17 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         permission.addTarget(self, action: #selector(authorizeMic), for: .touchUpInside)
         workspace.draft.view.addSubview(permission)
 #endif
+        live.levelChanged = { [weak self] level in
+            self?.workspace.draft.setLevel(level)
+        }
         live.update = { [weak self] draft, status in
             guard let self else { return }
             self.workspace.apply(
                 draft: self.prefix + draft,
                 status: status,
                 editing: !self.live.active,
-                liveTitle: self.live.finishing ? "立即结束" : (self.live.active ? "停止 Live" : "开始 Live"),
+                phase: self.live.phase,
+                caption: self.caption(for: self.prefix + draft),
                 settingsEnabled: !self.live.active
             )
         }
@@ -72,11 +76,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 return
             }
             self?.key = value
+            let text = self?.workspace.draft.editor.text ?? ""
             self?.workspace.apply(
-                draft: self?.workspace.draft.editor.text ?? "",
-                status: "密钥已临时保存，点击「开始 Live」进行听写",
+                draft: text,
+                status: "密钥已临时保存，轻点波形开始听写",
                 editing: true,
-                liveTitle: "开始 Live",
+                phase: .idle,
+                caption: text.isEmpty ? "轻点波形开始" : "轻点波形继续",
                 settingsEnabled: true
             )
         })
@@ -84,14 +90,17 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             alert.addAction(UIAlertAction(title: "清除密钥", style: .destructive) { [weak self] _ in
                 self?.key = ""
                 self?.workspace.draft.guide.text = "已清除密钥"
-                self?.workspace.companion.apply(status: "已清除密钥", draft: self?.workspace.draft.editor.text ?? "")
             })
         }
         window?.rootViewController?.present(alert, animated: true)
     }
 
     @objc private func toggle() {
-        if live.active { live.finish(); return }
+        if live.active {
+            if live.phase == .connecting || live.finishing { live.stop("已取消") }
+            else { live.finish() }
+            return
+        }
         guard !key.isEmpty else { configure(); return }
         workspace.draft.editor.resignFirstResponder()
         prefix = workspace.draft.editor.text
@@ -103,8 +112,16 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         UIPasteboard.general.string = workspace.draft.editor.text
         let status = live.active ? "已复制 · Live 仍在运行" : "已复制"
         workspace.draft.guide.text = status
-        workspace.companion.apply(status: status, draft: workspace.draft.editor.text)
     }
 
     @objc private func interrupted() { live.stop("音频中断，已停止") }
+
+    private func caption(for text: String) -> String {
+        switch live.phase {
+        case .idle: return text.isEmpty ? "轻点波形开始" : "轻点波形继续"
+        case .connecting: return "连接中 · 轻点取消"
+        case .listening: return "听写中 · 轻点结束"
+        case .finishing: return "处理中 · 轻点结束"
+        }
+    }
 }
