@@ -42,6 +42,9 @@ final class LiveSession {
     private var monitorTask: Task<Void, Never>?
     private var silenceTask: Task<Void, Never>?
     private var draft = LiveDraft()
+    private var dictationMemory = LiveMemory()
+    private var memoryDirty = false
+    private var memoryDriver: LiveMemoryDriver?
     private var transcript = ""
     private var ghostTranscript = ""
     private var sessionID: UUID?
@@ -65,6 +68,14 @@ final class LiveSession {
     var update: (String, String) -> Void = { _, _ in }
     var levelChanged: (CGFloat) -> Void = { _ in }
     var commitEdit: (String, String) -> Bool = { _, _ in true }
+    var memoryChanged: (LiveMemory) -> Void = { _ in }
+    var readClipboard: () -> String? = { nil }
+    var saveMemory: (LiveMemory) -> Bool = { KeyStore.saveMemory($0) == errSecSuccess }
+
+    private var isMemoryMode: Bool { memoryDriver != nil }
+    private var hasPendingDelegations: Bool {
+        memoryDriver?.hasPendingDelegations ?? draft.hasPendingDelegations
+    }
 
     init(audio: LiveAudioSource, sourceTag: String = "APP") {
         self.audio = audio
@@ -124,18 +135,43 @@ final class LiveSession {
         }
     }
 
-    func start(key: String, settings: LiveSettings = KeyStore.loadSettings()) {
+    func start(
+        key: String,
+        settings: LiveSettings = KeyStore.loadSettings(),
+        memory: LiveMemory = KeyStore.loadMemory()
+    ) {
+        beginSession(key: key, settings: settings, memory: memory, memoryManager: false)
+    }
+
+    func startMemoryManager(
+        key: String,
+        settings: LiveSettings = KeyStore.loadSettings(),
+        memory: LiveMemory = KeyStore.loadMemory()
+    ) {
+        beginSession(key: key, settings: settings, memory: memory, memoryManager: true)
+    }
+
+    private func beginSession(
+        key: String,
+        settings: LiveSettings,
+        memory: LiveMemory,
+        memoryManager: Bool
+    ) {
         guard !active else { return }
         let normalized = settings.normalized()
         guard normalized.isValid else {
             update("", "模型 ID 无效，请在设置中检查")
             return
         }
+        let normalizedMemory = memory.normalized()
         self.settings = normalized
         LiveLog.shared.setEnabled(normalized.debugLog)
         playbackEnabled = normalized.playReplies
         reply = ""
         draft = LiveDraft()
+        dictationMemory = normalizedMemory
+        memoryDirty = false
+        memoryDriver = memoryManager ? LiveMemoryDriver(book: normalizedMemory) : nil
         transcript = ""
         ghostTranscript = ""
         preview = LivePreview()
@@ -155,10 +191,10 @@ final class LiveSession {
         let id = UUID()
         sessionID = id
         log(
-            "session.init model=\(normalized.model) editor=\(normalized.editor) reasoning=\(normalized.editorReasoningEffort ?? "omitted") playReplies=\(normalized.playReplies) replyPct=\(normalized.clampedReplyPercent) idle=\(normalized.clampedIdleSecs)s limit=\(normalized.clampedLimitSecs)s",
+            "session.init mode=\(memoryManager ? "memory" : "dictation") model=\(normalized.model) editor=\(normalized.editor) reasoning=\(normalized.editorReasoningEffort ?? "omitted") playReplies=\(normalized.playReplies) replyPct=\(normalized.clampedReplyPercent) idle=\(normalized.clampedIdleSecs)s limit=\(normalized.clampedLimitSecs)s terms=\(normalizedMemory.terms.count) snippets=\(normalizedMemory.snippets.count)",
             flushNow: true
         )
-        update("", "正在连接 GPT Live…")
+        update("", memoryManager ? "正在连接语音管家…" : "正在连接 GPT Live…")
         sessionTask = Task { [weak self] in
             guard let self else { return }
             let granted = await self.audio.requestPermission()
@@ -207,11 +243,11 @@ final class LiveSession {
                         return
                     }
                     let doneAfterDelegation = self.delegationCompletedDuringFinish
-                        && !self.draft.hasPendingDelegations
+                        && !self.hasPendingDelegations
                         && (t - self.lastDelegationCompletedAt) >= 0.25
                     let minFinishWait: TimeInterval = self.autoEnded ? 1.2 : 2.2
                     let minIdleWait: TimeInterval = self.autoEnded ? 2.0 : 2.5
-                    let idleSettled = !self.draft.hasPendingDelegations
+                    let idleSettled = !self.hasPendingDelegations
                         && (t - self.finishStartedAt) >= minFinishWait
                         && (t - self.lastActivity) >= minIdleWait
                     if doneAfterDelegation || idleSettled {
@@ -240,7 +276,10 @@ final class LiveSession {
                         self.update(self.draft.text, notice)
                     case .listen:
                         if case .warn = prior {
-                            self.update(self.draft.text, "正在听写 · 继续说话")
+                            self.update(
+                                self.draft.text,
+                                self.isMemoryMode ? "聆听中 · 继续说出词库管理指令" : "正在听写 · 继续说话"
+                            )
                         }
                     }
                 }
@@ -257,7 +296,12 @@ final class LiveSession {
         startMonitor(id)
         ws.resume()
         do {
-            try await send(LiveDraft.startEvent(for: settings), ws)
+            let startPayload: Event = if let driver = memoryDriver {
+                LiveMemory.startManagerEvent(for: settings, memory: driver.book)
+            } else {
+                LiveDraft.startEvent(for: settings, memory: dictationMemory)
+            }
+            try await send(startPayload, ws)
             log("ws.send session.start ok")
             while sessionID == id {
                 let frame = try await ws.receive()
@@ -279,7 +323,10 @@ final class LiveSession {
                         lastActivity = current
                         ending = LiveEnding(now: current, idleSecs: settings.clampedIdleSecs)
                         previousCheck = .listen
-                        update(draft.text, "正在听写 · 说完请稍候")
+                        update(
+                            draft.text,
+                            isMemoryMode ? "请说话：新增、修改或删除词条与常用信息" : "正在听写 · 说完请稍候"
+                        )
                     } else {
                         update(draft.text, "已连接，正在启动麦克风…")
                     }
@@ -326,16 +373,86 @@ final class LiveSession {
                     } else if type != "response.event" {
                         log("ws.recv other type=\(type ?? "nil") raw=\(LiveLog.jsonSnippet(event, maxChars: 240))")
                     }
-                    let wasPending = draft.hasPendingDelegations
-                    let prevStreaming = draft.streamingAppend
-                    let prevText = draft.text
-                    let prevAnswer = draft.answer
-                    let prevSuggestion = draft.suggestion
+                    let wasPending = hasPendingDelegations
                     let isFunctionDone = type == "response.event"
                         && ((event["event"] as? Event)?["type"] as? String) == "response.output_item.done"
                         && (((event["event"] as? Event)?["item"] as? Event)?["type"] as? String) == "function_call"
 
-                    let replyEvent = try draft.receive(event, finishing: finishing, commit: commitEdit) { [weak self] msg in
+                    if var driver = memoryDriver {
+                        let prevStreaming = driver.streamingPreview
+                        let prevStatus = driver.status
+                        let replyEvent = try driver.receive(
+                            event,
+                            finishing: finishing,
+                            clipboard: readClipboard,
+                            save: saveMemory,
+                            onChanged: { [weak self] updated in
+                                self?.memoryChanged(updated)
+                            },
+                            log: { [weak self] msg in
+                                self?.log(msg, flushNow: true)
+                            }
+                        )
+                        memoryDriver = driver
+                        if isFunctionDone {
+                            ghostTranscript = ""
+                            transcript = ""
+                        }
+                        if let replyEvent {
+                            let current = now()
+                            lastActivity = current
+                            if !driver.status.isEmpty {
+                                update("", driver.status)
+                            }
+                            try await send(replyEvent, ws)
+                        } else if isFunctionDone {
+                            let current = now()
+                            lastActivity = current
+                            if !driver.status.isEmpty {
+                                update("", driver.status)
+                            }
+                        } else if driver.streamingPreview != prevStreaming {
+                            lastActivity = now()
+                            let msg = driver.streamingPreview.isEmpty
+                                ? (driver.status.isEmpty ? "已处理 · 可以继续说" : driver.status)
+                                : "记录 · " + Self.compactStreamingText(driver.streamingPreview, limit: 60)
+                            update("", msg)
+                        } else if driver.status != prevStatus, !driver.status.isEmpty {
+                            lastActivity = now()
+                            update("", driver.status)
+                        }
+                        if finishing && wasPending && !driver.hasPendingDelegations {
+                            let current = now()
+                            lastActivity = current
+                            delegationCompletedDuringFinish = true
+                            lastDelegationCompletedAt = current
+                        }
+                        continue
+                    }
+
+                    let prevStreaming = draft.streamingAppend
+                    let prevText = draft.text
+                    let prevAnswer = draft.answer
+                    let prevSuggestion = draft.suggestion
+
+                    let replyEvent = try draft.receive(
+                        event,
+                        finishing: finishing,
+                        commit: commitEdit,
+                        lookupSnippet: { [weak self] label in
+                            guard let self else {
+                                return SnippetLookupResult(
+                                    ok: false,
+                                    changed: false,
+                                    status: "",
+                                    outputJSON: #"{"ok":false}"#
+                                )
+                            }
+                            let res = self.dictationMemory.lookupSnippet(label: label)
+                            if res.changed { self.memoryDirty = true }
+                            return res
+                        }
+                    ) { [weak self] msg in
                         self?.log(msg, flushNow: msg.contains("ERROR") || msg.contains("NON_TOOL") || msg.contains("apply "))
                     }
 
@@ -381,9 +498,14 @@ final class LiveSession {
             guard sessionID == id else { return }
             log("connect catch err=\(String(describing: error))", flushNow: true)
             switch error {
-            case LiveDraft.Failure.limit: stop("已达到 20 次操作上限")
-            case is LiveDraft.Failure: stop("编辑失败，已保留当前草稿")
-            default: stop("连接中断，请检查网络和 API 密钥")
+            case LiveDraft.Failure.limit, LiveMemoryDriver.Failure.limit:
+                stop("已达到 20 次操作上限")
+            case LiveMemoryDriver.Failure.saveFailed:
+                stop("保存词库失败，请检查共享钥匙串权限")
+            case is LiveDraft.Failure, is LiveMemoryDriver.Failure:
+                stop(isMemoryMode ? "词库操作失败，请重试" : "编辑失败，已保留当前草稿")
+            default:
+                stop("连接中断，请检查网络和 API 密钥")
             }
         }
     }
@@ -447,7 +569,10 @@ final class LiveSession {
             ending = LiveEnding(now: current, idleSecs: settings.clampedIdleSecs)
             previousCheck = .listen
             startWriterIfReady(id)
-            update(draft.text, "正在听写 · 说完请稍候")
+            update(
+                draft.text,
+                isMemoryMode ? "请说话：新增、修改或删除词条与常用信息" : "正在听写 · 说完请稍候"
+            )
         } else {
             update(draft.text, "麦克风已就绪，正在连接 · 可直接说话")
         }
@@ -485,13 +610,18 @@ final class LiveSession {
         lastDelegationCompletedAt = 0
         let current = now()
         finishStartedAt = current
-        log("beginFinishing auto=\(auto) pendingDel=\(draft.hasPendingDelegations)", flushNow: true)
+        log("beginFinishing auto=\(auto) pendingDel=\(hasPendingDelegations)", flushNow: true)
         stopAudio()
-        if auto && !draft.hasPendingDelegations && current - lastActivity >= 2.5 {
-            await closeGracefully("已自动结束本轮口述")
+        if auto && !hasPendingDelegations && current - lastActivity >= 2.5 {
+            await closeGracefully(isMemoryMode ? "已自动结束语音管理" : "已自动结束本轮口述")
             return
         }
-        update(draft.text, auto ? "停顿自动结束，等待最后一句…" : "麦克风已关闭，等待最后的修改…")
+        update(
+            draft.text,
+            isMemoryMode
+                ? (auto ? "停顿自动结束，正在保存最后一条…" : "正在整理并保存…")
+                : (auto ? "停顿自动结束，等待最后一句…" : "麦克风已关闭，等待最后的修改…")
+        )
         startSilenceFlush(id)
     }
 
@@ -539,6 +669,15 @@ final class LiveSession {
 
     func stop(_ message: String) {
         guard active else { return }
+        if !isMemoryMode {
+            if dictationMemory.recordUsage(fromText: draft.text) {
+                memoryDirty = true
+            }
+            if memoryDirty {
+                _ = saveMemory(dictationMemory)
+                memoryDirty = false
+            }
+        }
         log("session.stop message=\"\(message)\" draft_len=\(draft.text.count)", flushNow: true)
         LiveLog.shared.flush()
         sessionID = nil

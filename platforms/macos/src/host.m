@@ -4,7 +4,11 @@
 #import "audio.h"
 
 extern bool dv_valid(const char *, const char *, const char *);
-extern void *dv_begin(const char *, const char *, const char *, bool, int, int, int);
+extern void *dv_begin(const char *, const char *, const char *, bool, int, int, int, const char *);
+extern void *dv_memory_begin(const char *, const char *, const char *, bool, int, int);
+extern char *dv_memory_display_filtered(const char *);
+extern char *dv_memory_count(void);
+extern void dv_rust_str_free(char *);
 extern void dv_control(void *, bool);
 extern void dv_release(void *);
 
@@ -39,7 +43,7 @@ static BOOL canCheckInput(void) {
         [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] == AVAuthorizationStatusAuthorized;
 }
 
-@interface Voice : NSView <NSApplicationDelegate, NSMenuItemValidation> {
+@interface Voice : NSView <NSApplicationDelegate, NSMenuItemValidation, NSWindowDelegate> {
     int levels[7];
 }
 @property(strong) NSStatusItem *item;
@@ -49,6 +53,15 @@ static BOOL canCheckInput(void) {
 @property(strong) NSTimer *webTimer;
 @property Phase phase;
 @property void *handle;
+@property(strong) NSWindow *memWindow;
+@property(strong) NSTextField *memStatus;
+@property(strong) NSTextField *memCount;
+@property(strong) NSSegmentedControl *memFilter;
+@property(strong) NSTextView *memText;
+@property(strong) NSButton *memButton;
+@property(strong) NSProgressIndicator *memLevel;
+@property Phase memPhase;
+@property void *memHandle;
 @property NSPoint down, origin;
 @property BOOL dragged, restart, requesting, promptedAX;
 @property CGFloat anchor, expansion;
@@ -59,6 +72,11 @@ static BOOL canCheckInput(void) {
 - (void)recordLevel:(int)level;
 - (void)animateBall;
 - (void)permissions:(id)sender;
+- (void)memory:(id)sender;
+- (void)loadMemoryFromDisk;
+- (void)refreshMemoryDisplay:(NSString *)display count:(NSString *)count;
+- (void)updateMemoryUI;
+- (void)closeMemorySession:(NSString *)message;
 @end
 
 static Voice *voice;
@@ -114,6 +132,61 @@ void dv_event(int kind, int level, const char *text) {
     }
 }
 
+char *dv_clipboard(void) {
+    __block char *copy = NULL;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            NSString *str = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+            if (str.length) {
+                copy = strdup(str.UTF8String);
+            }
+        }
+    });
+    return copy;
+}
+
+void dv_free_str(char *ptr) {
+    free(ptr);
+}
+
+void dv_memory_event(int kind, int level, const char *text, const char *display, const char *count) {
+    (void)display;
+    (void)count;
+    @autoreleasepool {
+        NSString *message = [NSString stringWithUTF8String:text ?: ""];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            switch (kind) {
+                case 1:
+                    if (voice.memPhase == Connecting) {
+                        voice.memPhase = Listening;
+                        voice.memStatus.stringValue = @"请说话：新增、修改或删除词条与常用信息";
+                        [voice updateMemoryUI];
+                    }
+                    break;
+                case 2:
+                    voice.memLevel.doubleValue = MIN(100.0, MAX(0.0, (double)level));
+                    break;
+                case 3:
+                    if (message.length) voice.memStatus.stringValue = message;
+                    break;
+                case 4:
+                    [voice closeMemorySession:message];
+                    break;
+                case 5:
+                    if (voice.memPhase == Listening || voice.memPhase == Stopping) {
+                        voice.memPhase = Finishing;
+                        voice.memLevel.doubleValue = 0;
+                        [voice updateMemoryUI];
+                    }
+                    break;
+                case 6:
+                    [voice loadMemoryFromDisk];
+                    break;
+            }
+        });
+    }
+}
+
 static NSPanel *floating(NSRect frame) {
     NSPanel *panel = [[NSPanel alloc] initWithContentRect:frame
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
@@ -145,7 +218,8 @@ static NSPanel *floating(NSRect frame) {
     if (!_item.button.image) _item.button.title = @"wooc";
     _item.button.toolTip = @"wooc · 设置与退出";
     self.menu = [NSMenu new];
-    for (NSArray *entry in @[@[@"设置…", @"settings:"], @[@"检查权限…", @"permissions:"],
+    for (NSArray *entry in @[@[@"设置…", @"settings:"], @[@"词库与常用信息…", @"memory:"],
+                              @[@"检查权限…", @"permissions:"],
                               @[@"立即断开本轮", @"disconnect:"], @[@"恢复悬浮球位置", @"reset:"],
                               @[@"退出 wooc", @"quit:"]]) {
         NSMenuItem *item = [self.menu addItemWithTitle:entry[0]
@@ -169,13 +243,22 @@ static NSPanel *floating(NSRect frame) {
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (item.action == @selector(disconnect:)) return (_handle || _webTimer) && _phase != Cancelling;
-    if (item.action == @selector(settings:) || item.action == @selector(permissions:))
-        return !_handle && !_webTimer && !_requesting;
+    if (item.action == @selector(disconnect:))
+        return (_handle || _memHandle || _webTimer) && _phase != Cancelling && _memPhase != Cancelling;
+    if (item.action == @selector(settings:) || item.action == @selector(memory:) ||
+        item.action == @selector(permissions:))
+        return !_handle && !_memHandle && !_webTimer && !_requesting;
     return YES;
 }
 
 - (void)disconnect:(id)sender {
+    if (_memHandle && _memPhase != Cancelling) {
+        _memPhase = Cancelling;
+        dv_control(_memHandle, false);
+        _memStatus.stringValue = @"正在断开…";
+        [self updateMemoryUI];
+        return;
+    }
     if (_webTimer) {
         [_webTimer invalidate];
         _webTimer = nil;
@@ -199,7 +282,195 @@ static NSPanel *floating(NSRect frame) {
 
 - (void)quit:(id)sender {
     if (_handle) dv_control(_handle, false);
+    if (_memHandle) dv_control(_memHandle, false);
     [NSApp terminate:nil];
+}
+
+- (void)loadMemoryFromDisk {
+    NSInteger seg = _memFilter ? _memFilter.selectedSegment : 0;
+    const char *filter = seg == 1 ? "terms" : seg == 2 ? "snippets" : "all";
+    char *disp = dv_memory_display_filtered(filter);
+    char *cnt = dv_memory_count();
+    NSString *display = [NSString stringWithUTF8String:disp ?: ""];
+    NSString *count = [NSString stringWithUTF8String:cnt ?: ""];
+    dv_rust_str_free(disp);
+    dv_rust_str_free(cnt);
+    [self refreshMemoryDisplay:display count:count];
+}
+
+- (void)memoryFilterChanged:(id)sender {
+    [self loadMemoryFromDisk];
+}
+
+- (void)refreshMemoryDisplay:(NSString *)display count:(NSString *)count {
+    _memCount.stringValue = count ?: @"";
+    _memText.string = display ?: @"";
+}
+
+- (void)updateMemoryUI {
+    switch (_memPhase) {
+        case Idle:
+            _memButton.title = @"点击开始语音管理";
+            _memLevel.doubleValue = 0;
+            break;
+        case Connecting:
+            _memButton.title = @"连接中 · 点击取消";
+            _memLevel.doubleValue = 0;
+            break;
+        case Listening:
+            _memButton.title = @"聆听中 · 点击结束";
+            break;
+        case Stopping:
+        case Finishing:
+        case Cancelling:
+            _memButton.title = @"处理中 · 点击取消";
+            _memLevel.doubleValue = 0;
+            break;
+    }
+}
+
+- (void)ensureMemoryWindow {
+    if (_memWindow) return;
+    NSRect frame = NSMakeRect(0, 0, 440, 540);
+    _memWindow = [[NSWindow alloc] initWithContentRect:frame
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+        backing:NSBackingStoreBuffered defer:NO];
+    _memWindow.title = @"wooc · 词库与常用信息";
+    _memWindow.releasedWhenClosed = NO;
+    _memWindow.delegate = self;
+    [_memWindow center];
+
+    NSView *root = _memWindow.contentView;
+    NSTextField *header = [NSTextField labelWithString:@"个人词库与常用信息"];
+    header.font = [NSFont boldSystemFontOfSize:17];
+    header.frame = NSMakeRect(20, 496, 240, 26);
+    [root addSubview:header];
+
+    _memCount = [NSTextField labelWithString:@""];
+    _memCount.alignment = NSTextAlignmentRight;
+    _memCount.textColor = NSColor.secondaryLabelColor;
+    _memCount.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    _memCount.frame = NSMakeRect(260, 498, 160, 20);
+    [root addSubview:_memCount];
+
+    _memStatus = [NSTextField wrappingLabelWithString:@"点击下方按钮，直接语音增删改词条与常用信息"];
+    _memStatus.font = [NSFont systemFontOfSize:13];
+    _memStatus.textColor = NSColor.secondaryLabelColor;
+    _memStatus.frame = NSMakeRect(20, 452, 400, 38);
+    [root addSubview:_memStatus];
+
+    _memFilter = [NSSegmentedControl segmentedControlWithLabels:@[@"全部", @"专名", @"常用信息"]
+                                                   trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                         target:self
+                                                         action:@selector(memoryFilterChanged:)];
+    _memFilter.selectedSegment = 0;
+    _memFilter.frame = NSMakeRect(20, 420, 400, 26);
+    [root addSubview:_memFilter];
+
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(20, 114, 400, 298)];
+    scroll.hasVerticalScroller = YES;
+    scroll.borderType = NSBezelBorder;
+    _memText = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 384, 294)];
+    _memText.editable = NO;
+    _memText.selectable = YES;
+    _memText.font = [NSFont systemFontOfSize:13.5];
+    _memText.textContainerInset = NSMakeSize(10, 10);
+    _memText.autoresizingMask = NSViewWidthSizable;
+    scroll.documentView = _memText;
+    [root addSubview:scroll];
+
+    _memLevel = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 92, 400, 12)];
+    _memLevel.indeterminate = NO;
+    _memLevel.minValue = 0;
+    _memLevel.maxValue = 100;
+    _memLevel.doubleValue = 0;
+    [root addSubview:_memLevel];
+
+    _memButton = [NSButton buttonWithTitle:@"点击开始语音管理" target:self action:@selector(toggleMemoryVoice:)];
+    _memButton.bezelStyle = NSBezelStyleRounded;
+    _memButton.controlSize = NSControlSizeLarge;
+    _memButton.frame = NSMakeRect(20, 46, 400, 38);
+    [root addSubview:_memButton];
+
+    NSTextField *foot = [NSTextField labelWithString:@"纯语音管理 · 可说「把剪贴板存为…」· 请勿保存密码或密钥"];
+    foot.alignment = NSTextAlignmentCenter;
+    foot.font = [NSFont systemFontOfSize:11.5];
+    foot.textColor = NSColor.tertiaryLabelColor;
+    foot.frame = NSMakeRect(20, 16, 400, 20);
+    [root addSubview:foot];
+}
+
+- (void)memory:(id)sender {
+    if (_handle || _webTimer) { [self show:@"请先结束口述"]; return; }
+    [self ensureMemoryWindow];
+    [self loadMemoryFromDisk];
+    if (!_memHandle) {
+        _memStatus.stringValue = @"点击下方按钮，直接语音增删改词条与常用信息";
+        _memPhase = Idle;
+        [self updateMemoryUI];
+    }
+    [NSApp activateIgnoringOtherApps:YES];
+    [_memWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)toggleMemoryVoice:(id)sender {
+    if (_requesting) return;
+    if (_memHandle) {
+        if (_memPhase == Listening) {
+            _memPhase = Stopping;
+            dv_control(_memHandle, true);
+            _memStatus.stringValue = @"正在整理并保存…";
+            [self updateMemoryUI];
+        } else if (_memPhase != Cancelling) {
+            _memPhase = Cancelling;
+            dv_control(_memHandle, false);
+            _memStatus.stringValue = @"正在取消…";
+            [self updateMemoryUI];
+        }
+        return;
+    }
+    if (_handle || _webTimer) {
+        _memStatus.stringValue = @"请先结束当前口述会话";
+        return;
+    }
+    NSString *key = readKey();
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSString *model = [prefs stringForKey:@"model"], *editor = [prefs stringForKey:@"editor"];
+    if (!key || !dv_valid(key.UTF8String, model.UTF8String, editor.UTF8String)) {
+        [self settings:nil];
+        return;
+    }
+    AVAuthorizationStatus mic = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (mic != AVAuthorizationStatusAuthorized) {
+        [self permissions:nil];
+        return;
+    }
+    _memPhase = Connecting;
+    _memStatus.stringValue = @"正在连接语音管家…";
+    _memHandle = dv_memory_begin(key.UTF8String, model.UTF8String, editor.UTF8String,
+                                 [prefs boolForKey:@"playReplies"],
+                                 (int)[prefs integerForKey:@"idleSecs"],
+                                 (int)[prefs integerForKey:@"limitSecs"]);
+    [self updateMemoryUI];
+}
+
+- (void)closeMemorySession:(NSString *)message {
+    BOOL cancelled = _memPhase == Cancelling;
+    if (_memHandle) {
+        dv_release(_memHandle);
+        _memHandle = NULL;
+    }
+    _memPhase = Idle;
+    [self loadMemoryFromDisk];
+    _memStatus.stringValue = cancelled ? @"已取消语音管理" : (message.length ? message : @"已结束语音管理");
+    [self updateMemoryUI];
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    if (notification.object == _memWindow && _memHandle && _memPhase != Cancelling) {
+        _memPhase = Cancelling;
+        dv_control(_memHandle, false);
+    }
 }
 
 - (void)show:(NSString *)message {
@@ -376,13 +647,16 @@ static NSPanel *floating(NSRect frame) {
 
 - (void)connectField:(Field *)field key:(NSString *)key {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    NSString *appHint = [NSString stringWithFormat:@"%@ %@",
+        front.bundleIdentifier ?: @"", front.localizedName ?: @""];
     _field = field;
     memset(levels, 0, sizeof levels);
     _phase = Connecting;
     _handle = dv_begin(key.UTF8String, [prefs stringForKey:@"model"].UTF8String,
                        [prefs stringForKey:@"editor"].UTF8String, [prefs boolForKey:@"playReplies"],
                        (int)replyPercent(prefs), (int)[prefs integerForKey:@"idleSecs"],
-                       (int)[prefs integerForKey:@"limitSecs"]);
+                       (int)[prefs integerForKey:@"limitSecs"], appHint.UTF8String);
     [self show:@"连接中，再点取消"];
     self.needsDisplay = YES;
 }
@@ -456,7 +730,7 @@ static NSPanel *floating(NSRect frame) {
 }
 
 - (void)toggle {
-    if (_requesting) return;
+    if (_requesting || _memHandle) return;
     switch (_phase) {
         case Idle: [self startWithPrevious:nil]; break;
         case Connecting: [self disconnect:nil]; break;

@@ -1,0 +1,166 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "打包目标平台"
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+          - windows
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows (x64)
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Run tests
+        run: cargo test --locked
+      - name: Build Windows binary
+        shell: pwsh
+        run: ./platforms/windows/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wooc-windows
+          path: dist/windows/wooc.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS (arm64 + x86_64)
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Rust tests
+        run: cargo test --locked
+      - name: Run macOS Objective-C tests
+        run: |
+          mkdir -p target
+          clang -fobjc-arc -Wall -framework AppKit -framework ApplicationServices -framework CoreGraphics platforms/macos/tests/field_test.m -o target/field_test
+          target/field_test
+          clang -fobjc-arc -Wall -framework AppKit -framework ApplicationServices -framework CoreGraphics platforms/macos/tests/browser_test.m -o target/browser_test
+      - name: Build macOS (arm64)
+        run: bash platforms/macos/build.sh arm64
+      - name: Build macOS (x86_64)
+        run: bash platforms/macos/build.sh x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wooc-macos
+          path: dist/macos/wooc-macos-*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [windows, macos]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check version consistency
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, plistlib, tomllib
+
+          tag = os.environ["TAG"]
+          tag_ver = tag.removeprefix("v")
+          base_ver = tag_ver.split("-", 1)[0]
+
+          with open("Cargo.toml", "rb") as f:
+              cargo_ver = tomllib.load(f)["package"]["version"]
+          with open("platforms/macos/Info.plist", "rb") as f:
+              plist_ver = plistlib.load(f).get("CFBundleShortVersionString", "")
+
+          print(f"Tag: {tag} (base: {base_ver}) | Cargo.toml: {cargo_ver} | Info.plist: {plist_ver}")
+          if cargo_ver not in (tag_ver, base_ver):
+              print(f"::warning::Cargo.toml version ({cargo_ver}) does not match tag {tag}")
+          if plist_ver != base_ver:
+              print(f"::warning::platforms/macos/Info.plist CFBundleShortVersionString ({plist_ver}) does not match tag {tag}")
+          PY
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          cd release-assets
+          ls -lh
+          sha256sum wooc.exe wooc-macos-arm64.zip wooc-macos-x86_64.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          {
+            echo "### Release Checksums (SHA-256)"
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          assets=(
+            release-assets/wooc.exe
+            release-assets/wooc-macos-arm64.zip
+            release-assets/wooc-macos-x86_64.zip
+            release-assets/SHA256SUMS.txt
+          )
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            extra_args=()
+            if [[ "$TAG" == *-* ]]; then
+              extra_args+=(--prerelease)
+            fi
+            gh release create "$TAG" "${assets[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "wooc $TAG" \
+              --generate-notes \
+              "${extra_args[@]}"
+          fi

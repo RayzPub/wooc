@@ -30,6 +30,9 @@
 		B22C0DE0000000000000001B /* SettingsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22C0DE00000000000000008 /* SettingsViewController.swift */; };
 		B22C0DE0000000000000001C /* LiveLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22C0DE00000000000000009 /* LiveLog.swift */; };
 		B22C0DE0000000000000001D /* LiveLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22C0DE00000000000000009 /* LiveLog.swift */; };
+		B22C0DE0000000000000001E /* LiveMemory.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22C0DE0000000000000000A /* LiveMemory.swift */; };
+		B22C0DE0000000000000001F /* LiveMemory.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22C0DE0000000000000000A /* LiveMemory.swift */; };
+		B22C0DE00000000000000020 /* MemoryViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22C0DE0000000000000000B /* MemoryViewController.swift */; };
 		837B973F7C5F3125ABDEF79A /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1081A9E2B059E6DF0079BECB /* Foundation.framework */; };
 		A49A8112EFCAF31A80AFBDC9 /* LiveDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34A2EA0E494856F0F9D13D8D /* LiveDraft.swift */; };
 		B1F4788167A7AFE3673C7C7E /* KeyboardUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2F27E675ADA3F5DEB2251A4 /* KeyboardUITests.swift */; };
@@ -97,6 +100,8 @@
 		B22C0DE00000000000000007 /* LiveEnding.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/app/LiveEnding.swift; sourceTree = "<group>"; };
 		B22C0DE00000000000000008 /* SettingsViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/app/SettingsViewController.swift; sourceTree = "<group>"; };
 		B22C0DE00000000000000009 /* LiveLog.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/shared/LiveLog.swift; sourceTree = "<group>"; };
+		B22C0DE0000000000000000A /* LiveMemory.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/shared/LiveMemory.swift; sourceTree = "<group>"; };
+		B22C0DE0000000000000000B /* MemoryViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = src/app/MemoryViewController.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -172,6 +177,8 @@
 				B22C0DE00000000000000007 /* LiveEnding.swift */,
 				B22C0DE00000000000000008 /* SettingsViewController.swift */,
 				B22C0DE00000000000000009 /* LiveLog.swift */,
+				B22C0DE0000000000000000A /* LiveMemory.swift */,
+				B22C0DE0000000000000000B /* MemoryViewController.swift */,
 			);
 			sourceTree = "<group>";
 		};
@@ -321,6 +328,7 @@
 				B22C0DE00000000000000018 /* LiveSettings.swift in Sources */,
 				B22C0DE0000000000000001A /* LiveEnding.swift in Sources */,
 				B22C0DE0000000000000001D /* LiveLog.swift in Sources */,
+				B22C0DE0000000000000001F /* LiveMemory.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -340,6 +348,8 @@
 				B22C0DE00000000000000019 /* LiveEnding.swift in Sources */,
 				B22C0DE0000000000000001B /* SettingsViewController.swift in Sources */,
 				B22C0DE0000000000000001C /* LiveLog.swift in Sources */,
+				B22C0DE0000000000000001E /* LiveMemory.swift in Sources */,
+				B22C0DE00000000000000020 /* MemoryViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

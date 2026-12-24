@@ -166,6 +166,7 @@ fn live_delegates_to_editor() {
         assert!(rules.contains("逐字记录"));
         assert!(rules.contains("只写最终版本"));
         assert!(rules.contains("立即委托编辑后端"));
+        assert!(rules.contains("中英混说"));
     }
     assert_eq!(
         live["session"]["delegation"]["responses"]["tools"][0]["name"],
@@ -212,4 +213,132 @@ fn live_delegates_to_editor() {
     c.editor = "gpt-6-luna".into();
     c.model = "bad&param".into();
     assert!(c.start().is_err());
+}
+
+#[test]
+fn memory_book_tools_and_prompt_injection() {
+    use voice_core::memory::{apply_tool, infer_categories, MemoryBook};
+
+    let mut book = MemoryBook::default();
+    assert!(book.dictation_context().is_empty());
+
+    let out = apply_tool(
+        &mut book,
+        "upsert_term",
+        r#"{"term":"设置","aliases":"色纸，设制,设置","note":"常见同音纠偏","category":"生活"}"#,
+        || None,
+    );
+    assert!(out.ok && out.changed);
+    assert_eq!(book.terms.len(), 1);
+    assert_eq!(book.terms[0].term, "设置");
+    assert_eq!(book.terms[0].aliases, vec!["色纸", "设制"]);
+    assert_eq!(book.terms[0].category, "生活");
+
+    let dev = apply_tool(
+        &mut book,
+        "upsert_term",
+        r#"{"term":"Tailscale","aliases":"","note":"组网工具","category":"开发"}"#,
+        || None,
+    );
+    assert!(dev.ok && dev.changed);
+
+    let pin = apply_tool(
+        &mut book,
+        "pin_item",
+        r#"{"kind":"term","name":"Tailscale","pinned":"true"}"#,
+        || None,
+    );
+    assert!(pin.ok && pin.changed);
+    assert!(book.terms[1].pinned);
+
+    let out2 = apply_tool(
+        &mut book,
+        "save_clipboard",
+        r#"{"label":"个人邮箱","kind":"snippet","category":"生活"}"#,
+        || Some("me@example.com".into()),
+    );
+    assert!(out2.ok && out2.changed);
+    assert_eq!(book.snippets.len(), 1);
+    assert_eq!(book.snippets[0].label, "个人邮箱");
+    assert_eq!(book.snippets[0].value, "me@example.com");
+
+    // Rejects API keys in snippets.
+    let secret = apply_tool(
+        &mut book,
+        "upsert_snippet",
+        r#"{"label":"密钥","value":"sk-1234567890abcdefghij","category":""}"#,
+        || None,
+    );
+    assert!(!secret.ok && !secret.changed);
+    assert_eq!(book.snippets.len(), 1);
+
+    // Dictation prompt injects hot terms, snippets, and adds lookup_snippet tool.
+    let cfg = Config::default();
+    let cats = infer_categories("Code.exe", "wooc - Visual Studio Code");
+    assert!(cats.contains(&"开发"));
+    let dictation = cfg.start_with_memory_context(&book, &cats).unwrap();
+    let edit_tools = dictation["session"]["delegation"]["responses"]["tools"]
+        .as_array()
+        .unwrap();
+    assert_eq!(edit_tools.len(), 9);
+    assert_eq!(edit_tools[8]["name"], "lookup_snippet");
+    for stage in [
+        &dictation["session"],
+        &dictation["session"]["delegation"]["responses"],
+    ] {
+        let instr = stage["instructions"].as_str().unwrap();
+        assert!(instr.contains("【个人词库与常用信息】"));
+        assert!(instr.contains("Tailscale"));
+        assert!(instr.contains("个人邮箱：me@example.com"));
+        // Pinned + dev-matched Tailscale appears before unpinned 设置.
+        assert!(instr.find("Tailscale").unwrap() < instr.find("设置").unwrap());
+    }
+
+    // Usage tracking increments hits and lookup_snippet fetches value.
+    assert!(book.record_usage_from_text("今天配置了 tailscale 网络", 12345));
+    assert_eq!(book.terms[1].hits, 1);
+    let lookup = book.lookup_snippet("个人邮箱", 12346);
+    assert!(lookup.ok && lookup.changed);
+    assert!(lookup.output_json.contains("me@example.com"));
+
+    // Large snippet count switches to directory mode instead of inlining all values.
+    for i in 0..9 {
+        let _ = book.upsert_snippet(&format!("条目{i}"), &format!("内容值{i}"), "工作");
+    }
+    assert!(!book.should_inline_snippets());
+    let dir_ctx = book.dictation_context();
+    assert!(dir_ctx.contains("常用信息目录"));
+    assert!(dir_ctx.contains("lookup_snippet"));
+    assert!(!dir_ctx.contains("内容值8"));
+
+    // Search & manager start event use 8 tools.
+    let searched = apply_tool(
+        &mut book,
+        "search_memory",
+        r#"{"query":"","category":"开发"}"#,
+        || None,
+    );
+    assert!(searched.ok && !searched.changed);
+    assert!(searched.output_json.contains("Tailscale"));
+
+    let mgr = cfg.start_memory_manager(&book).unwrap();
+    assert_eq!(mgr["session"]["speech_eagerness"], "high");
+    assert_eq!(mgr["session"]["delegation"]["acknowledgement_delay_ms"], 0);
+    let tools = mgr["session"]["delegation"]["responses"]["tools"]
+        .as_array()
+        .unwrap();
+    assert_eq!(tools.len(), 8);
+    assert_eq!(tools[0]["name"], "upsert_term");
+    assert_eq!(tools[3]["name"], "pin_item");
+    assert_eq!(tools[4]["name"], "search_memory");
+
+    // Deletion works case-insensitively / by alias.
+    let del = apply_tool(
+        &mut book,
+        "delete_item",
+        r#"{"kind":"any","name":"色纸"}"#,
+        || None,
+    );
+    assert!(del.ok && del.changed);
+    assert_eq!(book.terms.len(), 1);
 }

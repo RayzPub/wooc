@@ -7,8 +7,10 @@ enum KeyStore {
     private static let service = "org.wooc.live"
     private static let keyAccount = "openai-api-key"
     private static let settingsAccount = "live-settings"
+    private static let memoryAccount = "live-memory"
     private static let logAccount = "live-debug-log"
     private static let fallbackSettingsKey = "wooc.live.settings.fallback"
+    private static let fallbackMemoryKey = "wooc.live.memory.fallback"
 
     private static func baseQuery(account: String) -> [String: Any] {
         [
@@ -75,6 +77,28 @@ enum KeyStore {
         }
         UserDefaults.standard.set(data, forKey: fallbackSettingsKey)
         return saveData(data, account: settingsAccount)
+    }
+
+    static func loadMemory() -> LiveMemory {
+        if let data = loadData(account: memoryAccount),
+           let decoded = try? JSONDecoder().decode(LiveMemory.self, from: data) {
+            return decoded.normalized()
+        }
+        if let data = UserDefaults.standard.data(forKey: fallbackMemoryKey),
+           let decoded = try? JSONDecoder().decode(LiveMemory.self, from: data) {
+            return decoded.normalized()
+        }
+        return LiveMemory()
+    }
+
+    @discardableResult
+    static func saveMemory(_ memory: LiveMemory) -> OSStatus {
+        let normalized = memory.normalized()
+        guard let data = try? JSONEncoder().encode(normalized) else {
+            return errSecParam
+        }
+        UserDefaults.standard.set(data, forKey: fallbackMemoryKey)
+        return saveData(data, account: memoryAccount)
     }
 
     static func loadLog() -> String {

@@ -8,6 +8,7 @@ final class SettingsViewController: UITableViewController, UITextFieldDelegate {
 
     private enum Section: Int, CaseIterable {
         case apiKey
+        case memory
         case modelAndAudio
         case thresholds
         case diagnostics
@@ -84,6 +85,11 @@ final class SettingsViewController: UITableViewController, UITextFieldDelegate {
 
         configureFields()
         syncControlsFromDraft()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        tableView.reloadSections(IndexSet(integer: Section.memory.rawValue), with: .none)
     }
 
     private func configureFields() {
@@ -244,6 +250,7 @@ final class SettingsViewController: UITableViewController, UITextFieldDelegate {
         guard let sec = Section(rawValue: section) else { return 0 }
         switch sec {
         case .apiKey: return hasStoredKey ? 2 : 1
+        case .memory: return 1
         case .modelAndAudio: return 3
         case .thresholds: return 3
         case .diagnostics: return 2
@@ -255,6 +262,7 @@ final class SettingsViewController: UITableViewController, UITextFieldDelegate {
         guard let sec = Section(rawValue: section) else { return nil }
         switch sec {
         case .apiKey: return hasStoredKey ? "OpenAI API Key · 已保存" : "OpenAI API Key"
+        case .memory: return "个人词库与常用信息"
         case .modelAndAudio: return "模型与语音"
         case .thresholds: return "接话与结束阈值"
         case .diagnostics: return "诊断日志"
@@ -267,6 +275,8 @@ final class SettingsViewController: UITableViewController, UITextFieldDelegate {
         switch sec {
         case .apiKey:
             return nil
+        case .memory:
+            return "通过语音管理专有名词、易错纠偏与常用信息，主应用与键盘共用。"
         case .modelAndAudio:
             return "「播放 Live 语音回复」仅在独立主应用生效；键盘模式固定关闭语音回复，仅以文字显示。"
         case .thresholds:
@@ -290,6 +300,13 @@ final class SettingsViewController: UITableViewController, UITextFieldDelegate {
             cell.textLabel?.textColor = .systemRed
             cell.textLabel?.textAlignment = .center
             cell.accessibilityIdentifier = "settings-delete-key"
+            return cell
+        case .memory:
+            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            cell.textLabel?.text = "语音管理词库"
+            cell.detailTextLabel?.text = KeyStore.loadMemory().countSummary
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityIdentifier = "settings-open-memory"
             return cell
         case .modelAndAudio:
             if indexPath.row == 0 {
@@ -339,6 +356,8 @@ final class SettingsViewController: UITableViewController, UITextFieldDelegate {
         switch sec {
         case .apiKey where indexPath.row == 1:
             confirmDeleteKey()
+        case .memory:
+            navigationController?.pushViewController(MemoryViewController(), animated: true)
         case .diagnostics where indexPath.row == 1:
             navigationController?.pushViewController(LogViewController(), animated: true)
         case .reset:

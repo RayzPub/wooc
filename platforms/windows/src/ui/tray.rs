@@ -5,6 +5,7 @@ pub(super) const EVENT: u32 = WM_APP + 2;
 pub(super) const SETTINGS: usize = 1;
 pub(super) const EXIT: usize = 2;
 pub(super) const FORCE: usize = 3;
+pub(super) const MEMORY: usize = 4;
 
 pub(super) struct Tray(NOTIFYICONDATAW);
 
@@ -87,6 +88,12 @@ pub(super) unsafe fn menu(h: HWND, busy: bool) -> usize {
         if busy { MF_GRAYED } else { MF_STRING },
         SETTINGS,
         w("设置").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        if busy { MF_GRAYED } else { MF_STRING },
+        MEMORY,
+        w("词库与常用信息").as_ptr(),
     );
     if busy {
         AppendMenuW(menu, MF_STRING, FORCE, w("立即断开本轮").as_ptr());

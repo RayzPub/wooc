@@ -32,6 +32,7 @@
 | 提示词与工具集合 | 8 个工具（`append_text` / `correct_text` / `rewrite_text` / `answer_user` / `suggest_text` / `adopt_suggestion` / `undo_edit` / `ignore_turn`） | `src/provider.rs`、`src/editor.rs` | `platforms/ios/src/app/LiveDraft.swift` |
 | 设置 UI 与本地存储 | 密钥与阈值本地安全保存 | Windows: `platforms/windows/src/ui/preferences.rs`、`ui.rs`、`store.rs`<br>macOS: `platforms/macos/src/host.m` | `platforms/ios/src/app/SettingsViewController.swift`、`App.swift`、`platforms/ios/src/shared/KeyStore.swift`、`platforms/ios/src/keyboard/Keyboard.swift` |
 | 本地诊断日志（`debug_log`） | 默认关闭（`false`），可在设置中按需开启；记录会话事件、工具/非工具返回、服务端错误与写入结果（绝不记录密钥与原始音频 PCM，自动滚动截断） | `src/desktop/log.rs`（Windows: `%LOCALAPPDATA%\wooc\wooc.log`；macOS: `~/Library/Logs/wooc/wooc.log`） | `platforms/ios/src/shared/LiveLog.swift`（OSLog + 共享钥匙串 16 KB 环形缓冲，可在主应用「设置 → 诊断日志」开关及查看/复制） |
+| 个人词库与常用信息（纯语音管理 + 动态注入） | 两类条目：`terms`（专名/易错纠偏，上限 300 条）与 `snippets`（常用信息，上限 200 条，自动拦截 `sk-` 密钥），支持 `category`、`pinned`、`hits`、`last_used`；正常听写按「置顶 → 前台应用场景（桌面端）→ 使用热度」动态注入前 40 条热词（上限 2400 字），常用信息 ≤ 8 条直注、超过则自动切换为目录 + 本地 `lookup_snippet(label)` 按需检索，结束自动累计命中次数；语音管理模式提供 8 个工具（`upsert_term` / `upsert_snippet` / `save_clipboard` / `pin_item` / `search_memory` / `delete_item` / `answer_user` / `ignore_turn`），超过 30 条时自动切为摘要 + `search_memory` 检索 | `src/memory.rs`、`src/provider.rs`、`src/desktop/live.rs`<br>Windows: `platforms/windows/src/store.rs`、`mod.rs`、`ui/memory.rs`<br>macOS: `platforms/macos/src/mod.rs`（`~/Library/Application Support/wooc/memory.json`）、`host.m` | `platforms/ios/src/shared/LiveMemory.swift`、`KeyStore.swift`（共享钥匙串，主应用与键盘共用）、`platforms/ios/src/app/LiveDraft.swift`、`LiveSession.swift`、`MemoryViewController.swift` |
 
 ## 3. 刻意保留的平台差异（勿错误“抹平”）
 
@@ -54,7 +55,7 @@
   ```
 - **iOS 单元测试**（在 macOS 或本机 WSM 中执行 `platforms/ios` 目录下的命令）：
   ```sh
-  swiftc src/shared/LiveSettings.swift src/app/LiveEnding.swift src/app/LiveDraft.swift tests/main.swift -o ../../target/ios/wooc-live-test
+  swiftc src/shared/LiveSettings.swift src/shared/LiveMemory.swift src/app/LiveEnding.swift src/app/LiveDraft.swift tests/main.swift -o ../../target/ios/wooc-live-test
   ../../target/ios/wooc-live-test
   ```
 - **iOS 签名 IPA 构建**（Windows 本机通过 WSM 构建到 `dist/ios/Wooc.ipa`）：
@@ -62,3 +63,9 @@
   powershell -ExecutionPolicy Bypass -File .\platforms\ios\build-ipa-wsm.ps1
   ```
 - **安全与隐私**：禁止提交 API Key、签名证书/描述文件、真实录音、聊天记录或未脱敏截图；默认测试不得发起真实网络/计费调用。
+
+## 5. 版本发布与 Tag 维护
+
+- **日常提交不触发打包**：GitHub Actions（[.github/workflows/release.yml](.github/workflows/release.yml)）仅在推送 `v*` 标签或手动触发 `workflow_dispatch` 时运行；日常开发与推送不得擅自打 tag。
+- **发布由 Agent 全程执行**：当用户明确提出需要发布新版本时，由 Agent 按 [docs/release.md](docs/release.md) 完成版本号同步（`Cargo.toml`、`Cargo.lock`、`platforms/macos/Info.plist`）、提交推送以及 `v<版本号>` 标签创建与推送（不要要求用户手动执行 `git` 命令）。
+- **平台范围**：GitHub Actions 负责打包发布 Windows x64（`wooc.exe`）与 macOS（`arm64` + `x86_64` zip）及 `SHA256SUMS.txt`；iOS 走 TestFlight 测试发布，不纳入该工作流。

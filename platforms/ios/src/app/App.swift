@@ -19,6 +19,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         LiveLog.shared.setEnabled(settings.debugLog)
         workspace.draft.wave.addTarget(self, action: #selector(toggle), for: .touchUpInside)
         workspace.draft.copyButton.addTarget(self, action: #selector(copyDraft), for: .touchUpInside)
+        workspace.draft.memoryButton.addTarget(self, action: #selector(openMemory), for: .touchUpInside)
         workspace.draft.settingsButton.addTarget(self, action: #selector(configure), for: .touchUpInside)
 #if DEBUG && WOOC_DEMO && !targetEnvironment(simulator)
         let permission = UIButton(configuration: .tinted())
@@ -69,6 +70,17 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
     }
 #endif
+    @objc private func openMemory() {
+        guard !live.active else { return }
+        workspace.draft.editor.resignFirstResponder()
+        let controller = MemoryViewController(onOpenSettings: { [weak self] in
+            self?.configure()
+        })
+        let nav = UINavigationController(rootViewController: controller)
+        nav.modalPresentationStyle = .pageSheet
+        window?.rootViewController?.present(nav, animated: true)
+    }
+
     @objc private func configure() {
         guard !live.active else { return }
         if key.isEmpty { key = KeyStore.load() }

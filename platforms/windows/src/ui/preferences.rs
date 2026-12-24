@@ -1,34 +1,118 @@
+use super::surface::*;
 use super::*;
+use std::cell::RefCell;
 use voice_core::provider::Eagerness;
 use windows_sys::Win32::UI::{
-    Controls::{
-        InitCommonControlsEx, DRAWITEMSTRUCT, EM_SETCUEBANNER, ICC_BAR_CLASSES,
-        INITCOMMONCONTROLSEX, ODS_FOCUS, ODS_SELECTED, TBM_SETPOS, TBM_SETRANGEMAX,
-        TBM_SETRANGEMIN, TBS_NOTICKS,
-    },
-    Input::KeyboardAndMouse::{GetFocus, SetFocus},
+    Controls::EM_SETCUEBANNER,
+    Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus},
 };
 
-// COLORREF uses BGR byte order.
-const PAPER: u32 = 0xfcfaf9;
-const INK: u32 = 0x302521;
-const MUTED: u32 = 0x84766e;
-const ACCENT: u32 = 0x71630a;
-const BORDER: u32 = 0xe7e0dc;
-pub(super) const HEIGHT: i32 = 574;
+pub(super) const WIDTH: i32 = 420;
+pub(super) const HEIGHT: i32 = 620;
 
-pub(super) unsafe fn value(h: HWND, id: i32) -> u8 {
-    const TBM_GETPOS: u32 = WM_USER;
-    SendMessageW(GetDlgItem(h, id), TBM_GETPOS, 0, 0) as u8
+pub(super) const ID_MODEL: i32 = 1;
+pub(super) const ID_KEY: i32 = 3;
+pub(super) const CMD_SAVE: usize = 10;
+pub(super) const CMD_REMOVE_KEY: usize = 11;
+pub(super) const CMD_MEMORY: usize = 12;
+pub(super) const CMD_CLOSE: usize = 100;
+
+const R_CLOSE: RectF = RectF::new(374.0, 15.0, 30.0, 30.0);
+const R_MEMORY: RectF = RectF::new(260.0, 16.0, 104.0, 28.0);
+const R_REMOVE: RectF = RectF::new(322.0, 70.0, 62.0, 24.0);
+const R_KEY_BOX: RectF = RectF::new(36.0, 98.0, 348.0, 36.0);
+const R_MODEL_BOX: RectF = RectF::new(36.0, 181.0, 348.0, 36.0);
+const R_ROW_PLAY: RectF = RectF::new(20.0, 244.0, 380.0, 48.0);
+const R_SW_PLAY: RectF = RectF::new(344.0, 257.0, 40.0, 22.0);
+const R_ROW_LOG: RectF = RectF::new(20.0, 292.0, 380.0, 48.0);
+const R_SW_LOG: RectF = RectF::new(344.0, 305.0, 40.0, 22.0);
+const R_SLIDERS: [RectF; 3] = [
+    RectF::new(36.0, 384.0, 348.0, 22.0),
+    RectF::new(36.0, 442.0, 348.0, 22.0),
+    RectF::new(36.0, 500.0, 348.0, 22.0),
+];
+const SLIDER_BOUNDS: [(u8, u8); 3] = [(0, 100), (5, 60), (30, 180)];
+const R_SAVE: RectF = RectF::new(20.0, 562.0, 380.0, 42.0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    None,
+    Close,
+    Memory,
+    RemoveKey,
+    PlaySwitch,
+    LogSwitch,
+    Slider(usize),
+    Save,
 }
-unsafe fn load_sliders(h: HWND, cfg: &Config) {
-    for (id, n) in [
-        (5, cfg.reply_percent),
-        (6, cfg.idle_secs),
-        (7, cfg.limit_secs),
-    ] {
-        SendMessageW(GetDlgItem(h, id), TBM_SETPOS, 1, n as isize);
+
+struct PrefsState {
+    surface: Option<Surface>,
+    input_brush: HBRUSH,
+    has_key: bool,
+    play_replies: bool,
+    debug_log: bool,
+    sliders: [u8; 3], // reply_percent, idle_secs, limit_secs
+    hover: Hit,
+    pressed: Hit,
+    dragging: Option<usize>,
+}
+
+impl Default for PrefsState {
+    fn default() -> Self {
+        let cfg = Config::default();
+        Self {
+            surface: None,
+            input_brush: null_mut(),
+            has_key: false,
+            play_replies: cfg.play_replies,
+            debug_log: cfg.debug_log,
+            sliders: [cfg.reply_percent, cfg.idle_secs, cfg.limit_secs],
+            hover: Hit::None,
+            pressed: Hit::None,
+            dragging: None,
+        }
     }
+}
+
+thread_local! {
+    static STATE: RefCell<PrefsState> = RefCell::new(PrefsState::default());
+}
+
+fn hit_test(x: f32, y: f32, has_key: bool) -> Hit {
+    if R_CLOSE.contains(x, y) {
+        return Hit::Close;
+    }
+    if R_MEMORY.contains(x, y) {
+        return Hit::Memory;
+    }
+    if has_key && R_REMOVE.contains(x, y) {
+        return Hit::RemoveKey;
+    }
+    if R_ROW_PLAY.contains(x, y) {
+        return Hit::PlaySwitch;
+    }
+    if R_ROW_LOG.contains(x, y) {
+        return Hit::LogSwitch;
+    }
+    for (i, r) in R_SLIDERS.iter().enumerate() {
+        let expanded = RectF::new(r.x - 4.0, r.y - 6.0, r.w + 8.0, r.h + 12.0);
+        if expanded.contains(x, y) {
+            return Hit::Slider(i);
+        }
+    }
+    if R_SAVE.contains(x, y) {
+        return Hit::Save;
+    }
+    Hit::None
+}
+
+fn slider_value_from_x(idx: usize, x: f32) -> u8 {
+    let r = R_SLIDERS[idx];
+    let pad = 9.0;
+    let t = ((x - (r.x + pad)) / (r.w - pad * 2.0)).clamp(0.0, 1.0);
+    let (min, max) = SLIDER_BOUNDS[idx];
+    (min as f32 + t * (max - min) as f32).round() as u8
 }
 
 unsafe fn font(size: i32, weight: i32) -> HFONT {
@@ -46,24 +130,40 @@ unsafe fn font(size: i32, weight: i32) -> HFONT {
         0,
         CLEARTYPE_QUALITY as u32,
         0,
-        w("Microsoft YaHei UI").as_ptr(),
+        w("Segoe UI").as_ptr(),
     )
 }
 
+pub(super) fn read_values() -> (bool, bool, u8, u8, u8) {
+    STATE.with(|s| {
+        let st = s.borrow();
+        (
+            st.play_replies,
+            st.debug_log,
+            st.sliders[0],
+            st.sliders[1],
+            st.sliders[2],
+        )
+    })
+}
+
 pub(super) unsafe fn create(h: HWND) -> HFONT {
-    let dpi = GetDpiForWindow(h) as i32;
+    enable_win11_chrome(h);
+    let dpi = GetDpiForWindow(h).max(96) as i32;
     let px = |v: i32| (v * dpi + 48) / 96;
-    let face = font(px(15), 400);
-    SetWindowRgn(
-        h,
-        CreateRoundRectRgn(0, 0, px(400) + 1, px(HEIGHT) + 1, px(36), px(36)),
-        1,
-    );
-    let child = |id: usize, class: &str, label: &str, x, y, width, height, style| {
+    let face = font(px(14), 400);
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if st.input_brush.is_null() {
+            // COLORREF is BGR
+            st.input_brush = CreateSolidBrush(0xf7f2f2);
+        }
+    });
+    let edit = |id: i32, x, y, width, height, style| {
         let c = CreateWindowExW(
             0,
-            w(class).as_ptr(),
-            w(label).as_ptr(),
+            w("EDIT").as_ptr(),
+            w("").as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
             px(x),
             px(y),
@@ -77,77 +177,47 @@ pub(super) unsafe fn create(h: HWND) -> HFONT {
         SendMessageW(c, WM_SETFONT, face as usize, 1);
         c
     };
-    let key = child(
-        3,
-        "EDIT",
-        "",
-        42,
-        112,
-        316,
-        23,
+    let key = edit(
+        ID_KEY,
+        48,
+        107,
+        324,
+        20,
         (ES_AUTOHSCROLL | ES_PASSWORD) as u32,
     );
     SendMessageW(key, 0xc5, 515, 0);
-    let model = child(1, "EDIT", "", 42, 200, 316, 23, ES_AUTOHSCROLL as u32);
+    let model = edit(ID_MODEL, 48, 190, 324, 20, ES_AUTOHSCROLL as u32);
     SendMessageW(model, 0xc5, 101, 0);
-    child(
-        4,
-        "BUTTON",
-        "播放 Live 语音回复",
-        28,
-        250,
-        180,
-        26,
-        BS_AUTOCHECKBOX as u32,
-    );
-    child(
-        8,
-        "BUTTON",
-        "记录诊断日志",
-        226,
-        250,
-        146,
-        26,
-        BS_AUTOCHECKBOX as u32,
-    );
-    InitCommonControlsEx(&INITCOMMONCONTROLSEX {
-        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_BAR_CLASSES,
-    });
-    for (id, name, y, min, max) in [
-        (5, "接话积极性", 310, 0, 100),
-        (6, "停顿后自动结束", 370, 5, 60),
-        (7, "每轮强制结束", 430, 30, 180),
-    ] {
-        let slider = child(id, "msctls_trackbar32", name, 28, y, 344, 25, TBS_NOTICKS);
-        SendMessageW(slider, TBM_SETRANGEMAX, 0, max);
-        SendMessageW(slider, TBM_SETRANGEMIN, 0, min);
-    }
-    load_sliders(h, &Config::default());
-    child(10, "BUTTON", "保存", 28, 502, 344, 44, BS_OWNERDRAW as u32);
-    child(
-        11,
-        "BUTTON",
-        "移除密钥",
-        298,
-        69,
-        74,
-        25,
-        BS_OWNERDRAW as u32,
-    );
-    child(100, "BUTTON", "关闭", 340, 18, 36, 36, BS_OWNERDRAW as u32);
     face
 }
+
+pub(super) unsafe fn destroy_resources() {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.surface = None;
+        if !st.input_brush.is_null() {
+            DeleteObject(st.input_brush);
+            st.input_brush = null_mut();
+        }
+    });
+}
+
 pub(super) unsafe fn show(h: HWND) {
     let stored = store::key().is_ok();
-    let key = GetDlgItem(h, 3);
-    SetWindowTextW(key, w("").as_ptr());
     let cfg = store::config();
-    SetWindowTextW(GetDlgItem(h, 1), w(&cfg.model).as_ptr());
-    SendMessageW(GetDlgItem(h, 4), BM_SETCHECK, cfg.play_replies as usize, 0);
-    SendMessageW(GetDlgItem(h, 8), BM_SETCHECK, cfg.debug_log as usize, 0);
-    load_sliders(h, &cfg);
-    ShowWindow(GetDlgItem(h, 11), if stored { SW_SHOW } else { SW_HIDE });
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.has_key = stored;
+        st.play_replies = cfg.play_replies;
+        st.debug_log = cfg.debug_log;
+        st.sliders = [cfg.reply_percent, cfg.idle_secs, cfg.limit_secs];
+        st.hover = Hit::None;
+        st.pressed = Hit::None;
+        st.dragging = None;
+    });
+    let key = GetDlgItem(h, ID_KEY);
+    SetWindowTextW(key, w("").as_ptr());
+    SetWindowTextW(GetDlgItem(h, ID_MODEL), w(&cfg.model).as_ptr());
     let hint = if stored {
         "已保存，留空沿用当前密钥"
     } else {
@@ -157,271 +227,371 @@ pub(super) unsafe fn show(h: HWND) {
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
     SetFocus(key);
-    InvalidateRect(h, null(), 1);
-}
-struct Canvas {
-    dc: HDC,
-    dpi: i32,
-}
-impl Canvas {
-    fn px(&self, v: i32) -> i32 {
-        (v * self.dpi + 48) / 96
-    }
-    unsafe fn rect(&self, [x, y, width, height]: [i32; 4], radius: i32, fill: u32, edge: u32) {
-        let dc = self.dc;
-        let brush = CreateSolidBrush(fill);
-        let pen = CreatePen(PS_SOLID, 1, edge);
-        let old_brush = SelectObject(dc, brush);
-        let old_pen = SelectObject(dc, pen);
-        RoundRect(
-            dc,
-            self.px(x),
-            self.px(y),
-            self.px(x + width),
-            self.px(y + height),
-            self.px(radius * 2),
-            self.px(radius * 2),
-        );
-        SelectObject(dc, old_pen);
-        SelectObject(dc, old_brush);
-        DeleteObject(pen);
-        DeleteObject(brush);
-    }
-    unsafe fn label(
-        &self,
-        s: &str,
-        [x, y, width, height]: [i32; 4],
-        size: i32,
-        weight: i32,
-        color: u32,
-        center: bool,
-    ) {
-        let face = font(self.px(size), weight);
-        let old = SelectObject(self.dc, face);
-        SetBkMode(self.dc, TRANSPARENT as i32);
-        SetTextColor(self.dc, color);
-        let mut r = RECT {
-            left: self.px(x),
-            top: self.px(y),
-            right: self.px(x + width),
-            bottom: self.px(y + height),
-        };
-        DrawTextW(
-            self.dc,
-            w(s).as_ptr(),
-            -1,
-            &mut r,
-            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | if center { DT_CENTER } else { DT_LEFT },
-        );
-        SelectObject(self.dc, old);
-        DeleteObject(face);
-    }
-}
-pub(super) unsafe fn paint(h: HWND) {
-    let mut ps = zeroed();
-    draw(h, BeginPaint(h, &mut ps));
-    EndPaint(h, &ps);
-}
-unsafe fn draw(h: HWND, dc: HDC) {
-    let c = Canvas {
-        dc,
-        dpi: GetDpiForWindow(h) as i32,
-    };
-    c.rect([0, 0, 400, HEIGHT], 18, PAPER, BORDER);
-    for (i, half) in [4, 8, 12, 6, 9, 4].into_iter().enumerate() {
-        let color = [0xd87973, 0xc97561, 0xc68d3c, 0xb09815, 0x91a317, 0x7da124][i];
-        c.rect([28 + i as i32 * 5, 36 - half, 3, 2 * half], 2, color, color);
-    }
-    c.label("wooc", [66, 14, 108, 42], 23, 700, INK, false);
-    c.label("OpenAI API Key", [28, 68, 220, 26], 14, 600, INK, false);
-    if GetWindowLongW(GetDlgItem(h, 11), GWL_STYLE) & WS_VISIBLE as i32 != 0 {
-        c.label("已保存", [150, 68, 86, 26], 12, 400, ACCENT, false);
-    }
-    c.label("GPT Live 模型", [28, 156, 220, 26], 14, 600, INK, false);
-    for (id, y) in [(3, 100), (1, 188)] {
-        let active = GetFocus() == GetDlgItem(h, id);
-        c.rect(
-            [28, y, 344, 46],
-            10,
-            0xffffff,
-            if active { ACCENT } else { BORDER },
-        );
-    }
-    let percent = value(h, 5);
-    let intent = match Eagerness::from_percent(percent) {
-        Eagerness::Low => "听写优先",
-        Eagerness::Medium => "结合上下文",
-        Eagerness::High => "更快接话",
-    };
-    for (y, label, detail) in [
-        (282, "接话积极性", format!("{percent}% · {intent}")),
-        (342, "停顿后自动结束", format!("约 {} 秒", value(h, 6))),
-        (402, "每轮强制结束", format!("{} 秒", value(h, 7))),
-    ] {
-        c.label(label, [28, y, 160, 26], 14, 600, INK, false);
-        c.label(&detail, [186, y, 186, 26], 14, 500, ACCENT, true);
-    }
-    c.label(
-        "密钥仅在本机加密保存。语音由 OpenAI 按量计费。",
-        [28, 462, 350, 28],
-        12,
-        400,
-        MUTED,
-        false,
-    );
-}
-pub(super) unsafe fn button(h: HWND, b: isize) {
-    let item = &*(b as *const DRAWITEMSTRUCT);
-    let c = Canvas {
-        dc: item.hDC,
-        dpi: GetDpiForWindow(h) as i32,
-    };
-    let pressed = item.itemState & ODS_SELECTED != 0;
-    let bg = CreateSolidBrush(PAPER);
-    FillRect(c.dc, &item.rcItem, bg);
-    DeleteObject(bg);
-    match item.CtlID {
-        10 => {
-            let fill = if pressed { ACCENT } else { INK };
-            c.rect([0, 0, 344, 44], 11, fill, fill);
-            c.label("保存", [0, 0, 344, 44], 15, 600, 0xffffff, true);
-        }
-        11 => c.label(
-            "移除密钥",
-            [0, 0, 74, 25],
-            12,
-            400,
-            if pressed { INK } else { MUTED },
-            true,
-        ),
-        100 => c.label(
-            "×",
-            [0, 0, 36, 36],
-            22,
-            400,
-            if pressed { INK } else { MUTED },
-            true,
-        ),
-        _ => {}
-    }
-    if item.itemState & ODS_FOCUS != 0 {
-        DrawFocusRect(c.dc, &item.rcItem);
-    }
+    InvalidateRect(h, null(), 0);
 }
 
-#[test]
-#[ignore = "renders a hidden Win32 settings window with synthetic values"]
-fn settings_preview() {
-    unsafe {
-        SetProcessDPIAware();
-        let class = w("WoocSettingsTest");
-        let instance = GetModuleHandleW(null());
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(proc),
-            hInstance: instance,
-            lpszClassName: class.as_ptr(),
-            ..zeroed()
-        };
-        assert_ne!(RegisterClassW(&wc), 0);
-        let dpi = GetDpiForSystem() as i32;
-        let (width, height) = (400 * dpi / 96, HEIGHT * dpi / 96);
-        let h = CreateWindowExW(
-            0,
-            class.as_ptr(),
-            w("Test").as_ptr(),
-            WS_POPUP | WS_CLIPCHILDREN,
-            0,
-            0,
-            width,
-            height,
-            null_mut(),
-            null_mut(),
-            instance,
-            null(),
-        );
-        assert!(!h.is_null());
-        let face = create(h);
-        SetWindowPos(
-            h,
-            HWND_BOTTOM,
-            -30000,
-            -30000,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        assert!(GetDlgItem(h, 2).is_null());
-        assert_eq!((value(h, 5), value(h, 6), value(h, 7)), (0, 12, 120));
-        load_sliders(
-            h,
-            &Config {
-                reply_percent: 23,
-                idle_secs: 8,
-                limit_secs: 90,
-                ..Config::default()
-            },
-        );
-        assert_eq!((value(h, 5), value(h, 6), value(h, 7)), (23, 8, 90));
-        // Render the documented defaults after testing custom slider values.
-        load_sliders(h, &Config::default());
-        let checkbox = GetDlgItem(h, 4);
-        SendMessageW(checkbox, BM_SETCHECK, 1, 0);
-        assert_eq!(SendMessageW(checkbox, BM_GETCHECK, 0, 0), 1);
-        SendMessageW(checkbox, BM_CLICK, 0, 0);
-        assert_eq!(SendMessageW(checkbox, BM_GETCHECK, 0, 0), 0);
-        SendMessageW(checkbox, BM_CLICK, 0, 0);
-        assert_eq!(SendMessageW(checkbox, BM_GETCHECK, 0, 0), 1);
-        let key = GetDlgItem(h, 3);
-        assert_ne!(GetWindowLongW(key, GWL_STYLE) & ES_PASSWORD, 0);
-        SetWindowTextW(GetDlgItem(h, 1), w(&Config::default().model).as_ptr());
-        assert_eq!(text(GetDlgItem(h, 1)), Config::default().model);
-        SendMessageW(
-            key,
-            EM_SETCUEBANNER,
-            1,
-            w("已保存，留空沿用当前密钥").as_ptr() as isize,
-        );
-        let dc = CreateCompatibleDC(null_mut());
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..zeroed()
-            },
-            ..zeroed()
-        };
-        let mut bits = null_mut();
-        let bm = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        assert!(!bm.is_null());
-        let old = SelectObject(dc, bm);
-        draw(h, dc);
-        for id in [1, 3, 4, 8, 5, 6, 7, 10, 11, 100] {
-            let saved = SaveDC(dc);
-            let child = GetDlgItem(h, id);
-            let mut p: POINT = zeroed();
-            MapWindowPoints(child, h, &mut p, 1);
-            SetViewportOrgEx(dc, p.x, p.y, null_mut());
-            SendMessageW(
-                child,
-                WM_PRINT,
-                dc as usize,
-                (PRF_CLIENT | PRF_ERASEBKGND) as isize,
-            );
-            RestoreDC(dc, saved);
+pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
+    match m {
+        WM_PAINT => {
+            paint(h);
+            return 0;
         }
-        GdiFlush();
-        if let Some(path) = std::env::var_os("DV_SETTINGS_PREVIEW") {
-            let pixels =
-                std::slice::from_raw_parts(bits.cast::<u8>(), (width * height * 4) as usize);
-            std::fs::write(path, pixels).unwrap();
+        WM_ERASEBKGND => return 1,
+        WM_CTLCOLOREDIT => {
+            let dc = a as HDC;
+            SetBkColor(dc, 0xf7f2f2); // BGR for #F2F2F7
+            SetTextColor(dc, 0x1f1d1d); // BGR for #1D1D1F
+            let brush = STATE.with(|s| s.borrow().input_brush);
+            if !brush.is_null() {
+                return brush as isize;
+            }
         }
-        SelectObject(dc, old);
-        DeleteObject(bm);
-        DeleteDC(dc);
-        DestroyWindow(h);
-        DeleteObject(face);
+        WM_COMMAND => {
+            if matches!(a >> 16, 256 | 512) {
+                InvalidateRect(h, null(), 0);
+            }
+            return 0;
+        }
+        WM_SETCURSOR => {
+            let interactive =
+                STATE.with(|s| s.borrow().hover != Hit::None || s.borrow().dragging.is_some());
+            if interactive {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                return 1;
+            }
+        }
+        WM_MOUSEMOVE => {
+            track_leave(h);
+            let (x, y) = dip_from_lparam(h, b);
+            let changed = STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                if let Some(idx) = st.dragging {
+                    let next = slider_value_from_x(idx, x);
+                    if st.sliders[idx] != next {
+                        st.sliders[idx] = next;
+                        return true;
+                    }
+                    return false;
+                }
+                let next_hover = hit_test(x, y, st.has_key);
+                if st.hover != next_hover {
+                    st.hover = next_hover;
+                    return true;
+                }
+                false
+            });
+            if changed {
+                InvalidateRect(h, null(), 0);
+            }
+            return 0;
+        }
+        MSG_MOUSELEAVE => {
+            let changed = STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                if st.dragging.is_none() && (st.hover != Hit::None || st.pressed != Hit::None) {
+                    st.hover = Hit::None;
+                    st.pressed = Hit::None;
+                    return true;
+                }
+                false
+            });
+            if changed {
+                InvalidateRect(h, null(), 0);
+            }
+            return 0;
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = dip_from_lparam(h, b);
+            let has_key = STATE.with(|s| s.borrow().has_key);
+            let hit = hit_test(x, y, has_key);
+            match hit {
+                Hit::Slider(idx) => {
+                    SetCapture(h);
+                    STATE.with(|s| {
+                        let mut st = s.borrow_mut();
+                        st.dragging = Some(idx);
+                        st.sliders[idx] = slider_value_from_x(idx, x);
+                    });
+                    InvalidateRect(h, null(), 0);
+                }
+                Hit::PlaySwitch => {
+                    STATE.with(|s| {
+                        let mut st = s.borrow_mut();
+                        st.play_replies = !st.play_replies;
+                    });
+                    InvalidateRect(h, null(), 0);
+                }
+                Hit::LogSwitch => {
+                    STATE.with(|s| {
+                        let mut st = s.borrow_mut();
+                        st.debug_log = !st.debug_log;
+                    });
+                    InvalidateRect(h, null(), 0);
+                }
+                Hit::Close | Hit::Memory | Hit::RemoveKey | Hit::Save => {
+                    SetCapture(h);
+                    STATE.with(|s| s.borrow_mut().pressed = hit);
+                    InvalidateRect(h, null(), 0);
+                }
+                Hit::None => {
+                    if R_KEY_BOX.contains(x, y) {
+                        SetFocus(GetDlgItem(h, ID_KEY));
+                    } else if R_MODEL_BOX.contains(x, y) {
+                        SetFocus(GetDlgItem(h, ID_MODEL));
+                    } else if y < 58.0 {
+                        ReleaseCapture();
+                        SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                    }
+                }
+            }
+            return 0;
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = dip_from_lparam(h, b);
+            let cmd = STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                if st.dragging.take().is_some() {
+                    return None;
+                }
+                let was = st.pressed;
+                st.pressed = Hit::None;
+                let now_hit = hit_test(x, y, st.has_key);
+                st.hover = now_hit;
+                if was == now_hit {
+                    match was {
+                        Hit::Close => Some(CMD_CLOSE),
+                        Hit::Memory => Some(CMD_MEMORY),
+                        Hit::RemoveKey => Some(CMD_REMOVE_KEY),
+                        Hit::Save => Some(CMD_SAVE),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            });
+            ReleaseCapture();
+            InvalidateRect(h, null(), 0);
+            if let Some(id) = cmd {
+                PostMessageW(h, CLICK, id, 0);
+            }
+            return 0;
+        }
+        WM_CLOSE => {
+            PostMessageW(h, CLICK, CMD_CLOSE, 0);
+            return 0;
+        }
+        _ => {}
     }
+    DefWindowProcW(h, m, a, b)
+}
+
+unsafe fn paint(h: HWND) {
+    let mut ps = zeroed();
+    let dc = BeginPaint(h, &mut ps);
+    let focused = GetFocus();
+    let key_focused = focused == GetDlgItem(h, ID_KEY);
+    let model_focused = focused == GetDlgItem(h, ID_MODEL);
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let has_key = st.has_key;
+        let play_replies = st.play_replies;
+        let debug_log = st.debug_log;
+        let sliders = st.sliders;
+        let hover = st.hover;
+        let pressed = st.pressed;
+        let dragging = st.dragging;
+        if let Some(surf) = Surface::ensure(&mut st.surface, h) {
+            let ok = surf.paint_to(dc, |d| {
+                d.clear(BG);
+
+                // Header
+                d.brand_bars(22.0, 30.0);
+                d.text(
+                    "wooc 设置",
+                    RectF::new(58.0, 14.0, 180.0, 32.0),
+                    18.0,
+                    true,
+                    INK,
+                    Align::Left,
+                    false,
+                );
+                let mem_bg = if pressed == Hit::Memory {
+                    BORDER
+                } else if hover == Hit::Memory {
+                    BLUE_SOFT
+                } else {
+                    CARD
+                };
+                d.pill_button(
+                    R_MEMORY,
+                    14.0,
+                    mem_bg,
+                    Some(if hover == Hit::Memory { BLUE } else { BORDER }),
+                    BLUE,
+                    "词库管理 ›",
+                    12.5,
+                    true,
+                );
+                d.close_button(R_CLOSE, hover == Hit::Close, pressed == Hit::Close);
+
+                // Card 1: API Key & Model
+                d.card(RectF::new(20.0, 62.0, 380.0, 168.0), 12.0);
+                d.text(
+                    "OpenAI API Key",
+                    RectF::new(36.0, 72.0, 140.0, 20.0),
+                    13.0,
+                    true,
+                    INK,
+                    Align::Left,
+                    false,
+                );
+                if has_key {
+                    d.fill_rounded(RectF::new(146.0, 73.0, 48.0, 18.0), 9.0, 0xe8f8ee, 1.0);
+                    d.text(
+                        "已保存",
+                        RectF::new(146.0, 73.0, 48.0, 18.0),
+                        11.0,
+                        true,
+                        0x1f8a4c,
+                        Align::Center,
+                        false,
+                    );
+                    d.text(
+                        "移除密钥",
+                        R_REMOVE,
+                        12.0,
+                        false,
+                        if pressed == Hit::RemoveKey || hover == Hit::RemoveKey {
+                            RED
+                        } else {
+                            SUB
+                        },
+                        Align::Right,
+                        false,
+                    );
+                }
+                d.fill_rounded(R_KEY_BOX, 8.0, INPUT_BG, 1.0);
+                d.stroke_rounded(
+                    R_KEY_BOX,
+                    8.0,
+                    if key_focused { BLUE } else { BORDER },
+                    1.0,
+                    if key_focused { 1.6 } else { 1.0 },
+                );
+
+                d.line(36.0, 146.0, 384.0, 146.0, SEP, 1.0, 1.0);
+
+                d.text(
+                    "GPT Live 模型",
+                    RectF::new(36.0, 155.0, 160.0, 20.0),
+                    13.0,
+                    true,
+                    INK,
+                    Align::Left,
+                    false,
+                );
+                d.fill_rounded(R_MODEL_BOX, 8.0, INPUT_BG, 1.0);
+                d.stroke_rounded(
+                    R_MODEL_BOX,
+                    8.0,
+                    if model_focused { BLUE } else { BORDER },
+                    1.0,
+                    if model_focused { 1.6 } else { 1.0 },
+                );
+
+                // Card 2: Switches
+                d.card(RectF::new(20.0, 244.0, 380.0, 96.0), 12.0);
+                d.text(
+                    "播放 Live 语音回复",
+                    RectF::new(36.0, 244.0, 260.0, 48.0),
+                    13.5,
+                    false,
+                    INK,
+                    Align::Left,
+                    false,
+                );
+                d.mac_switch(R_SW_PLAY, play_replies, hover == Hit::PlaySwitch);
+                d.line(36.0, 292.0, 384.0, 292.0, SEP, 1.0, 1.0);
+                d.text(
+                    "记录诊断日志",
+                    RectF::new(36.0, 292.0, 260.0, 48.0),
+                    13.5,
+                    false,
+                    INK,
+                    Align::Left,
+                    false,
+                );
+                d.mac_switch(R_SW_LOG, debug_log, hover == Hit::LogSwitch);
+
+                // Card 3: Threshold Sliders
+                d.card(RectF::new(20.0, 354.0, 380.0, 174.0), 12.0);
+                let percent = sliders[0];
+                let intent = match Eagerness::from_percent(percent) {
+                    Eagerness::Low => "听写优先",
+                    Eagerness::Medium => "结合上下文",
+                    Eagerness::High => "更快接话",
+                };
+                let rows = [
+                    ("接话积极性", format!("{percent}% · {intent}")),
+                    ("停顿后自动结束", format!("约 {} 秒", sliders[1])),
+                    ("每轮强制结束", format!("{} 秒", sliders[2])),
+                ];
+                for (i, (title, detail)) in rows.iter().enumerate() {
+                    let y = 354.0 + i as f32 * 58.0;
+                    if i > 0 {
+                        d.line(36.0, y, 384.0, y, SEP, 1.0, 1.0);
+                    }
+                    d.text(
+                        title,
+                        RectF::new(36.0, y + 8.0, 160.0, 22.0),
+                        13.0,
+                        true,
+                        INK,
+                        Align::Left,
+                        false,
+                    );
+                    d.text(
+                        detail,
+                        RectF::new(196.0, y + 8.0, 188.0, 22.0),
+                        12.5,
+                        true,
+                        BLUE,
+                        Align::Right,
+                        false,
+                    );
+                    let (min, max) = SLIDER_BOUNDS[i];
+                    let ratio = (sliders[i].saturating_sub(min)) as f32 / (max - min) as f32;
+                    d.mac_slider(
+                        R_SLIDERS[i],
+                        ratio,
+                        hover == Hit::Slider(i),
+                        dragging == Some(i),
+                    );
+                }
+
+                // Footer & Primary Save Button
+                d.text(
+                    "密钥仅在本机加密保存 · 语音由 OpenAI 按量计费",
+                    RectF::new(20.0, 536.0, 380.0, 20.0),
+                    11.5,
+                    false,
+                    MUTED,
+                    Align::Center,
+                    false,
+                );
+                let save_bg = if pressed == Hit::Save {
+                    BLUE_PRESS
+                } else if hover == Hit::Save {
+                    BLUE_HOVER
+                } else {
+                    BLUE
+                };
+                d.pill_button(R_SAVE, 10.0, save_bg, None, 0xffffff, "保存", 14.5, true);
+            });
+            if !ok {
+                st.surface = None;
+            }
+        }
+    });
+    EndPaint(h, &ps);
 }

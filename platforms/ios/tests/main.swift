@@ -1,4 +1,4 @@
-// Run with swiftc src/shared/LiveSettings.swift src/app/LiveEnding.swift src/app/LiveDraft.swift tests/main.swift -o /tmp/wooc-live-test && /tmp/wooc-live-test
+// Run with swiftc src/shared/LiveSettings.swift src/shared/LiveMemory.swift src/app/LiveEnding.swift src/app/LiveDraft.swift tests/main.swift -o /tmp/wooc-live-test && /tmp/wooc-live-test
 import Foundation
 
 // MARK: - LiveSettings tests
@@ -321,4 +321,134 @@ do {
     precondition(direct.text == "明天三点开会。" && box == "已有前缀：明天三点开会。")
 }
 
-print("Live settings, ending, and draft tests passed")
+// MARK: - LiveMemory & LiveMemoryDriver tests
+
+do {
+    var mem = LiveMemory()
+    precondition(mem.dictationContext().isEmpty)
+
+    let addTerm = mem.applyTool(
+        name: "upsert_term",
+        rawArgs: #"{"term":"设置","aliases":"色纸，设制,设置","note":"常见同音纠偏","category":"生活"}"#,
+        clipboard: { nil }
+    )
+    precondition(addTerm.ok && addTerm.changed)
+    precondition(mem.terms.count == 1 && mem.terms[0].aliases == ["色纸", "设制"] && mem.terms[0].category == "生活")
+
+    let addDev = mem.applyTool(
+        name: "upsert_term",
+        rawArgs: #"{"term":"Tailscale","aliases":"","note":"组网工具","category":"开发"}"#,
+        clipboard: { nil }
+    )
+    precondition(addDev.ok && addDev.changed)
+
+    let pin = mem.applyTool(
+        name: "pin_item",
+        rawArgs: #"{"kind":"term","name":"Tailscale","pinned":"true"}"#,
+        clipboard: { nil }
+    )
+    precondition(pin.ok && pin.changed && mem.terms[1].pinned)
+
+    let clip = mem.applyTool(
+        name: "save_clipboard",
+        rawArgs: #"{"label":"个人邮箱","kind":"snippet","category":"生活"}"#,
+        clipboard: { "me@example.com" }
+    )
+    precondition(clip.ok && clip.changed)
+    precondition(mem.snippets.count == 1 && mem.snippets[0].value == "me@example.com")
+
+    let secret = mem.applyTool(
+        name: "upsert_snippet",
+        rawArgs: #"{"label":"密钥","value":"sk-1234567890abcdefghij","category":""}"#,
+        clipboard: { nil }
+    )
+    precondition(!secret.ok && !secret.changed)
+    precondition(mem.snippets.count == 1)
+
+    let dictEv = LiveDraft.startEvent(for: LiveSettings(), memory: mem, preferredCategories: ["开发"])
+    let dictSession = dictEv["session"] as! Event
+    let dictResp = (dictSession["delegation"] as! Event)["responses"] as! Event
+    let dictTools = dictResp["tools"] as! [Event]
+    precondition(dictTools.count == 9 && (dictTools.last?["name"] as? String) == "lookup_snippet")
+    for instr in [dictSession["instructions"] as? String, dictResp["instructions"] as? String] {
+        precondition(instr?.contains("中英混说") == true)
+        precondition(instr?.contains("【个人词库与常用信息】") == true)
+        precondition(instr?.contains("Tailscale") == true)
+        precondition(instr?.contains("个人邮箱：me@example.com") == true)
+    }
+
+    // Dictation lookup_snippet -> append_text chaining in a single delegation
+    var lookupDraft = LiveDraft()
+    _ = try lookupDraft.receive(["type": "session.delegation.created", "delegation": ["id": "d_lookup"]])
+    let lookReply = try lookupDraft.receive(
+        ["type": "response.event", "delegation_id": "d_lookup",
+         "event": ["type": "response.output_item.done",
+                   "item": ["type": "function_call", "call_id": "lc1",
+                            "name": "lookup_snippet", "arguments": #"{"label":"个人邮箱"}"#] as Event] as Event],
+        lookupSnippet: { label in mem.lookupSnippet(label: label, now: 100) }
+    )
+    precondition(((lookReply?["item"] as? Event)?["output"] as? String)?.contains("me@example.com") == true)
+    let lookCont = try lookupDraft.receive(
+        ["type": "response.event", "delegation_id": "d_lookup", "event": ["type": "response.completed"]]
+    )
+    precondition(lookCont?["type"] as? String == "response.create")
+    _ = try lookupDraft.receive(
+        ["type": "response.event", "delegation_id": "d_lookup",
+         "event": ["type": "response.output_item.done",
+                   "item": ["type": "function_call", "call_id": "lc2",
+                            "name": "append_text", "arguments": #"{"text":"me@example.com"}"#] as Event] as Event]
+    )
+    precondition(lookupDraft.text == "me@example.com")
+
+    // Usage tracking & directory mode when snippets > 8
+    precondition(mem.recordUsage(fromText: "今天配置了 tailscale 网络", now: 200))
+    precondition(mem.terms[1].hits == 1)
+    for i in 0..<9 {
+        _ = mem.upsertSnippet("条目\(i)", value: "内容值\(i)", category: "工作")
+    }
+    precondition(!mem.shouldInlineSnippets())
+    let dirCtx = mem.dictationContext()
+    precondition(dirCtx.contains("常用信息目录") && dirCtx.contains("lookup_snippet") && !dirCtx.contains("内容值8"))
+
+    let mgrEv = LiveMemory.startManagerEvent(for: LiveSettings(), memory: mem)
+    let mgrSession = mgrEv["session"] as! Event
+    precondition(mgrSession["speech_eagerness"] as? String == "high")
+    let mgrTools = ((mgrSession["delegation"] as! Event)["responses"] as! Event)["tools"] as! [Event]
+    precondition(mgrTools.count == 8)
+
+    // LiveMemoryDriver supports multiple tool calls + search_memory
+    var driver = LiveMemoryDriver(book: mem)
+    var savedCount = 0
+    _ = try driver.receive(["type": "session.delegation.created", "delegation": ["id": "m1"]])
+    let rSearch = try driver.receive(
+        ["type": "response.event", "delegation_id": "m1",
+         "event": ["type": "response.output_item.done",
+                   "item": ["type": "function_call", "call_id": "mc0",
+                            "name": "search_memory", "arguments": #"{"query":"","category":"开发"}"#] as Event] as Event]
+    )
+    precondition(((rSearch?["item"] as? Event)?["output"] as? String)?.contains("Tailscale") == true)
+    let r1 = try driver.receive(
+        ["type": "response.event", "delegation_id": "m1",
+         "event": ["type": "response.output_item.done",
+                   "item": ["type": "function_call", "call_id": "mc1",
+                            "name": "upsert_term", "arguments": #"{"term":"wooc","aliases":"乌克","note":"","category":"开发"}"#] as Event] as Event],
+        save: { _ in savedCount += 1; return true }
+    )
+    precondition(r1?["type"] as? String == "response.item.create")
+    let r2 = try driver.receive(
+        ["type": "response.event", "delegation_id": "m1",
+         "event": ["type": "response.output_item.done",
+                   "item": ["type": "function_call", "call_id": "mc2",
+                            "name": "delete_item", "arguments": #"{"kind":"any","name":"色纸"}"#] as Event] as Event],
+        save: { _ in savedCount += 1; return true }
+    )
+    precondition(r2?["type"] as? String == "response.item.create")
+    precondition(savedCount == 2)
+    precondition(driver.book.terms.count == 2)
+    let rDone = try driver.receive(
+        ["type": "response.event", "delegation_id": "m1", "event": ["type": "response.completed"]]
+    )
+    precondition(rDone?["type"] as? String == "response.create")
+}
+
+print("Live settings, memory, ending, and draft tests passed")

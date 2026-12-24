@@ -15,6 +15,15 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message},
 };
 use voice_core::editor::{Action, Command, Effect, Mode, Session};
+use voice_core::memory::{self, MemoryBook};
+
+pub enum SessionMode {
+    Dictation {
+        memory: MemoryBook,
+        categories: Vec<&'static str>,
+    },
+    MemoryManager(MemoryBook),
+}
 
 pub enum Control {
     Finish,
@@ -25,6 +34,7 @@ pub enum Update {
     Stopped,
     Level(i32),
     Status(String),
+    MemoryChanged(MemoryBook),
     Closed(String),
 }
 pub trait Host {
@@ -34,6 +44,12 @@ pub trait Host {
     fn notify(&mut self, u: Update);
     fn start(&mut self) -> Result<()>;
     fn stop(&mut self);
+    fn clipboard(&mut self) -> Option<String> {
+        None
+    }
+    fn save_memory(&mut self, _book: &MemoryBook) -> Result<()> {
+        Ok(())
+    }
 }
 fn command(name: &str, raw: &str) -> Result<Command> {
     use Action::*;
@@ -145,17 +161,38 @@ fn input_audio(pcm: &[u8]) -> Value {
     json!({"type":"session.input_audio.append","audio":STANDARD.encode(pcm)})
 }
 
+#[allow(dead_code)]
 pub async fn session(
     host: &mut impl Host,
     key: String,
     cfg: Config,
     rx: mpsc::UnboundedReceiver<Control>,
 ) -> Result<&'static str> {
+    session_with_mode(
+        host,
+        key,
+        cfg,
+        SessionMode::Dictation {
+            memory: MemoryBook::default(),
+            categories: Vec::new(),
+        },
+        rx,
+    )
+    .await
+}
+
+pub async fn session_with_mode(
+    host: &mut impl Host,
+    key: String,
+    cfg: Config,
+    mode: SessionMode,
+    rx: mpsc::UnboundedReceiver<Control>,
+) -> Result<&'static str> {
     log::set_enabled(cfg.debug_log);
     let budget = Duration::from_secs(cfg.limit_secs.clamp(30, 180) as u64);
     let hard = Instant::now() + budget;
     // Also bounds connection setup, stalled writes, and final sentence processing.
-    let result = timeout(budget, stream(host, key, cfg, rx, hard)).await;
+    let result = timeout(budget, stream(host, key, cfg, mode, rx, hard)).await;
     host.stop();
     result.map_err(|_| "已达本轮时长上限，已强制断开")?
 }
@@ -240,19 +277,41 @@ async fn stream(
     host: &mut impl Host,
     key: String,
     cfg: Config,
+    mode: SessionMode,
     mut rx: mpsc::UnboundedReceiver<Control>,
     hard: Instant,
 ) -> Result<&'static str> {
     use ending::Check;
     let slog = log::SessionLog::new();
     let net = "Live 连接失败，请检查网络、密钥及权限";
-    let start_event = cfg.start()?;
+    let (is_memory, start_event, mut memory_book) = match mode {
+        SessionMode::Dictation { memory, categories } => {
+            let book = memory.normalized();
+            let ev = cfg.start_with_memory_context(&book, &categories)?;
+            (false, ev, book)
+        }
+        SessionMode::MemoryManager(book) => {
+            let book = book.normalized();
+            let ev = cfg.start_memory_manager(&book)?;
+            (true, ev, book)
+        }
+    };
+    let mut memory_dirty = false;
     let reasoning_effort = start_event["session"]["delegation"]["responses"]["reasoning"]["effort"]
         .as_str()
         .unwrap_or("omitted");
     slog.log(format!(
-        "session.init model={} editor={} reasoning={} play_replies={} reply_pct={} idle={}s limit={}s",
-        cfg.model, cfg.editor, reasoning_effort, cfg.play_replies, cfg.reply_percent, cfg.idle_secs, cfg.limit_secs
+        "session.init mode={} model={} editor={} reasoning={} play_replies={} reply_pct={} idle={}s limit={}s terms={} snippets={}",
+        if is_memory { "memory" } else { "dictation" },
+        cfg.model,
+        cfg.editor,
+        reasoning_effort,
+        cfg.play_replies,
+        cfg.reply_percent,
+        cfg.idle_secs,
+        cfg.limit_secs,
+        memory_book.terms.len(),
+        memory_book.snippets.len()
     ));
     let mut req = "wss://api.openai.com/v1/live/sessions"
         .into_client_request()
@@ -603,11 +662,21 @@ async fn stream(
                                 if let (Some(item_id), Some(delta)) = (e["item_id"].as_str(), e["delta"].as_str()) {
                                     if let Some((name, buf)) = streaming.get_mut(item_id) {
                                         buf.push_str(delta);
-                                        if name == "append_text" && previous == Check::Listen {
-                                            if let Some(partial) = extract_json_string_field(buf, "text") {
-                                                let preview = tail_chars(partial.trim(), 36);
-                                                if !preview.is_empty() {
-                                                    host.notify(Update::Status(format!("整理 · {preview}")));
+                                        if previous == Check::Listen {
+                                            if !is_memory && name == "append_text" {
+                                                if let Some(partial) = extract_json_string_field(buf, "text") {
+                                                    let preview = tail_chars(partial.trim(), 36);
+                                                    if !preview.is_empty() {
+                                                        host.notify(Update::Status(format!("整理 · {preview}")));
+                                                    }
+                                                }
+                                            } else if is_memory && matches!(name.as_str(), "upsert_term" | "upsert_snippet") {
+                                                let key = if name == "upsert_term" { "term" } else { "label" };
+                                                if let Some(partial) = extract_json_string_field(buf, key) {
+                                                    let preview = tail_chars(partial.trim(), 32);
+                                                    if !preview.is_empty() {
+                                                        host.notify(Update::Status(format!("记录 · {preview}")));
+                                                    }
                                                 }
                                             }
                                         }
@@ -634,30 +703,80 @@ async fn stream(
                                     slog.log("limit: >20 calls");
                                     return Err("已达本次 20 次调用上限")
                                 }
-                                if !handled.insert(id.to_owned()){
-                                    slog.log(format!("ignored extra tool call on handled del={id} call={call} name={name}"));
-                                    if finish.is_none() {
-                                        let note = json!({"ok":true,"note":"本段已处理，请直接停止"}).to_string();
-                                        send!(json!({"type":"response.item.create","item":{"type":"function_call_output","call_id":call,"output":note}}));
-                                        pending.insert(id.to_owned());
+                                let (output, is_lookup_call) = if is_memory {
+                                    let outcome = memory::apply_tool(
+                                        &mut memory_book,
+                                        name,
+                                        raw_args,
+                                        || host.clipboard(),
+                                    );
+                                    if outcome.changed {
+                                        if let Err(err) = host.save_memory(&memory_book) {
+                                            slog.log(format!("memory.save err=\"{err}\""));
+                                            return Err(err);
+                                        }
+                                        host.notify(Update::MemoryChanged(memory_book.clone()));
                                     }
-                                    continue
-                                }
-                                let base=*bases.get(id).ok_or_else(|| {
-                                    slog.log(format!("missing base for del={id}"));
-                                    "无法确认编辑版本"
-                                })?;
-                                let cmd=command(name,raw_args);
-                                let output=apply(host,&mut s,base,name,cmd,&slog)?;
+                                    if !outcome.status.is_empty() {
+                                        host.notify(Update::Status(outcome.status.clone()));
+                                    }
+                                    slog.log(format!(
+                                        "memory.apply ok={} changed={} terms={} snippets={} status=\"{}\"",
+                                        outcome.ok,
+                                        outcome.changed,
+                                        memory_book.terms.len(),
+                                        memory_book.snippets.len(),
+                                        log::snippet(&outcome.status, 60)
+                                    ));
+                                    (outcome.output_json, false)
+                                } else if name == "lookup_snippet" {
+                                    let label = serde_json::from_str::<HashMap<String, String>>(raw_args)
+                                        .ok()
+                                        .and_then(|m| m.get("label").cloned())
+                                        .unwrap_or_default();
+                                    let lookup = memory_book.lookup_snippet(&label, memory::now_unix());
+                                    if lookup.changed {
+                                        memory_dirty = true;
+                                    }
+                                    if !lookup.status.is_empty() {
+                                        host.notify(Update::Status(lookup.status));
+                                    }
+                                    slog.log(format!(
+                                        "dictation.lookup_snippet label=\"{}\" ok={}",
+                                        log::snippet(&label, 40),
+                                        lookup.ok
+                                    ));
+                                    (lookup.output_json, true)
+                                } else {
+                                    if !handled.insert(id.to_owned()){
+                                        slog.log(format!("ignored extra tool call on handled del={id} call={call} name={name}"));
+                                        if finish.is_none() {
+                                            let note = json!({"ok":true,"note":"本段已处理，请直接停止"}).to_string();
+                                            send!(json!({"type":"response.item.create","item":{"type":"function_call_output","call_id":call,"output":note}}));
+                                            pending.insert(id.to_owned());
+                                        }
+                                        continue
+                                    }
+                                    let base=*bases.get(id).ok_or_else(|| {
+                                        slog.log(format!("missing base for del={id}"));
+                                        "无法确认编辑版本"
+                                    })?;
+                                    let cmd=command(name,raw_args);
+                                    (apply(host,&mut s,base,name,cmd,&slog)?, false)
+                                };
                                 ghost.clear();
                                 last=Instant::now();
-                                if finish.is_some() {
+                                if finish.is_some() && !is_lookup_call {
                                     // Session is wrapping up: skip the follow-up response.create
                                     // round-trip since the final edit is already applied.
-                                    bases.remove(id);
-                                    slog.log(format!("finish mode: skipped item.create/response.create del={id} bases_left={}", bases.len()));
-                                    if bases.is_empty() {
-                                        done_during_finish = Some(last);
+                                    if !is_memory {
+                                        bases.remove(id);
+                                        slog.log(format!("finish mode: skipped item.create/response.create del={id} bases_left={}", bases.len()));
+                                        if bases.is_empty() {
+                                            done_during_finish = Some(last);
+                                        }
+                                    } else {
+                                        slog.log(format!("finish mode(memory): applied tool del={id} bases_left={}", bases.len()));
                                     }
                                 } else {
                                     send!(json!({"type":"response.item.create","item":{"type":"function_call_output","call_id":call,"output":output}}));
@@ -673,13 +792,15 @@ async fn stream(
                                 ));
                             }
                             "response.completed"=>{
-                                bases.remove(id);
-                                streaming.clear();
                                 let had_pending = pending.remove(id);
-                                let send_create = finish.is_none() && had_pending;
+                                let allow_finish_lookup = finish.is_some() && !is_memory && had_pending && !handled.contains(id);
+                                let send_create = (finish.is_none() || allow_finish_lookup) && had_pending;
                                 if send_create {
                                     send!(json!({"type":"response.create"}));
+                                } else {
+                                    bases.remove(id);
                                 }
+                                streaming.clear();
                                 slog.log(format!(
                                     "resp.completed del={id} status={:?} had_pending={had_pending} sent_response_create={send_create} bases_left={} finish={}",
                                     e["response"]["status"].as_str(),
@@ -719,6 +840,14 @@ async fn stream(
                     }
                 }
             }
+        }
+    }
+    if !is_memory {
+        if memory_book.record_usage_from_text(&s.state().text, memory::now_unix()) {
+            memory_dirty = true;
+        }
+        if memory_dirty {
+            let _ = host.save_memory(&memory_book);
         }
     }
     slog.log(format!("ws.send session.close auto={auto}"));

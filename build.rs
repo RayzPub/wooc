@@ -62,6 +62,7 @@ fn main() {
 fn windows_icon() {
     println!("cargo:rerun-if-changed=platforms/windows/wooc.rc");
     println!("cargo:rerun-if-changed=platforms/windows/wooc.ico");
+    println!("cargo:rerun-if-changed=platforms/windows/wooc.manifest");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
     let resource = if target.ends_with("msvc") {

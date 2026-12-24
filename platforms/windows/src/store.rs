@@ -94,6 +94,16 @@ pub fn config() -> Config {
         .filter(|c| c.start().is_ok())
         .unwrap_or_default()
 }
+pub fn memory() -> MemoryBook {
+    read::<MemoryBook>("memory")
+        .ok()
+        .flatten()
+        .map(|m| m.normalized())
+        .unwrap_or_default()
+}
+pub fn save_memory(book: &MemoryBook) -> Result<()> {
+    save("memory", &book.normalized())
+}
 pub fn key() -> Result<String> {
     read::<String>("openai-live-key")?
         .filter(|s| valid_key(s))

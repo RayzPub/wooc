@@ -1,5 +1,7 @@
 use super::*;
+mod memory;
 mod preferences;
+mod surface;
 mod tray;
 use std::{
     mem::zeroed,
@@ -38,22 +40,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             return 0;
         }
         WM_NCHITTEST if bar && !GetWindow(h, GW_OWNER).is_null() => return HTTRANSPARENT as isize,
-        WM_PAINT if !bar => {
-            preferences::paint(h);
-            return 0;
-        }
-        WM_DRAWITEM if !bar => {
-            preferences::button(h, b);
-            return 1;
-        }
         WM_ERASEBKGND => return 1,
-        WM_LBUTTONDOWN if !bar => {
-            if (b >> 16) as i32 * 96 < 60 * GetDpiForWindow(h) as i32 {
-                ReleaseCapture();
-                SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
-            }
-            return 0;
-        }
         WM_MOUSEACTIVATE if bar => return MA_NOACTIVATE as isize,
         WM_LBUTTONDOWN if bar => {
             let mut p = zeroed();
@@ -67,22 +54,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             return 0;
         }
         WM_RBUTTONDOWN | WM_RBUTTONUP | WM_CONTEXTMENU if bar => return 0,
-        WM_HSCROLL if !bar => {
-            InvalidateRect(h, null(), 0);
-            return 0;
-        }
-        WM_COMMAND if !bar => {
-            if a >> 16 == 0 {
-                PostMessageW(h, CLICK, a & 65535, 0);
-            } else if matches!(a >> 16, 256 | 512) {
-                InvalidateRect(h, null(), 0);
-            }
-            return 0;
-        }
-        WM_CLOSE if !bar => {
-            PostMessageW(h, CLICK, 100, 0);
-            return 0;
-        }
         WM_DESTROY if bar && GetWindow(h, GW_OWNER).is_null() => {
             PostQuitMessage(0);
             return 0;
@@ -94,18 +65,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
 unsafe fn setup(h: HWND, id: usize) -> Result<bool> {
     let get = |n| text(GetDlgItem(h, n));
     match id {
-        10 => {
+        preferences::CMD_SAVE => {
+            let (play_replies, debug_log, reply_percent, idle_secs, limit_secs) =
+                preferences::read_values();
             let cfg = Config {
-                model: get(1),
-                play_replies: SendMessageW(GetDlgItem(h, 4), BM_GETCHECK, 0, 0) == 1,
-                debug_log: SendMessageW(GetDlgItem(h, 8), BM_GETCHECK, 0, 0) == 1,
-                reply_percent: preferences::value(h, 5),
-                idle_secs: preferences::value(h, 6),
-                limit_secs: preferences::value(h, 7),
+                model: get(preferences::ID_MODEL),
+                play_replies,
+                debug_log,
+                reply_percent,
+                idle_secs,
+                limit_secs,
                 ..store::config()
             };
             cfg.start()?;
-            let key = get(3);
+            let key = get(preferences::ID_KEY);
             if !key.is_empty() {
                 store::set_key(&key)?
             } else {
@@ -114,7 +87,7 @@ unsafe fn setup(h: HWND, id: usize) -> Result<bool> {
             store::save("settings", &cfg)?;
             log::set_enabled(cfg.debug_log);
         }
-        11 => {
+        preferences::CMD_REMOVE_KEY => {
             if MessageBoxW(
                 h,
                 w("删除此账户保存的 API Key？").as_ptr(),
@@ -126,10 +99,10 @@ unsafe fn setup(h: HWND, id: usize) -> Result<bool> {
             }
             store::delete()?;
         }
-        100 => {}
+        preferences::CMD_CLOSE => {}
         _ => return Ok(false),
     }
-    SetWindowTextW(GetDlgItem(h, 3), w("").as_ptr());
+    SetWindowTextW(GetDlgItem(h, preferences::ID_KEY), w("").as_ptr());
     Ok(true)
 }
 fn bar_left(anchor: i32, width: i32, left: i32, right: i32) -> i32 {
@@ -164,7 +137,30 @@ pub fn run() {
             hbrBackground: (COLOR_WINDOW + 1) as HBRUSH,
             ..zeroed()
         };
-        if RegisterClassW(&wc) == 0 {
+        let prefs_class = w("WoocPrefsRust");
+        let prefs_wc = WNDCLASSW {
+            lpfnWndProc: Some(preferences::proc),
+            hInstance: instance,
+            hIcon: LoadIconW(instance, 1 as *const u16),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: prefs_class.as_ptr(),
+            hbrBackground: null_mut(),
+            ..zeroed()
+        };
+        let mem_class = w("WoocMemoryRust");
+        let mem_wc = WNDCLASSW {
+            lpfnWndProc: Some(memory::proc),
+            hInstance: instance,
+            hIcon: LoadIconW(instance, 1 as *const u16),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: mem_class.as_ptr(),
+            hbrBackground: null_mut(),
+            ..zeroed()
+        };
+        if RegisterClassW(&wc) == 0
+            || RegisterClassW(&prefs_wc) == 0
+            || RegisterClassW(&mem_wc) == 0
+        {
             return;
         }
         let mut area: RECT = zeroed();
@@ -185,22 +181,37 @@ pub fn run() {
         );
         let prefs = CreateWindowExW(
             0,
-            class.as_ptr(),
+            prefs_class.as_ptr(),
             w("wooc · 设置").as_ptr(),
             WS_POPUP | WS_CLIPCHILDREN,
-            (area.right - px(400)) / 2,
+            (area.right - px(preferences::WIDTH)) / 2,
             (area.bottom - px(preferences::HEIGHT)) / 2,
-            px(400),
+            px(preferences::WIDTH),
             px(preferences::HEIGHT),
             null_mut(),
             null_mut(),
             instance,
             null(),
         );
-        if bar.is_null() || prefs.is_null() {
+        let mem_win = CreateWindowExW(
+            0,
+            mem_class.as_ptr(),
+            w("wooc · 词库与常用信息").as_ptr(),
+            WS_POPUP | WS_CLIPCHILDREN,
+            (area.right - px(memory::WIDTH)) / 2,
+            (area.bottom - px(memory::HEIGHT)) / 2,
+            px(memory::WIDTH),
+            px(memory::HEIGHT),
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if bar.is_null() || prefs.is_null() || mem_win.is_null() {
             return;
         }
         let font = preferences::create(prefs);
+        memory::create(mem_win);
         TASKBAR.get_or_init(|| RegisterWindowMessageW(w("TaskbarCreated").as_ptr()));
         let side = px(50);
         let mut bar_width = side;
@@ -227,6 +238,8 @@ pub fn run() {
         let tray_icon = tray::Tray::new(bar);
         tray_icon.add();
         let mut worker: Option<Worker> = None;
+        let mut mem_worker: Option<Worker> = None;
+        let mut mem_mode = 0;
         let mut restart = None;
         let mut status = String::new();
         let mut levels = [0; 7];
@@ -249,9 +262,10 @@ pub fn run() {
                 continue;
             }
             if msg.hwnd == bar && matches!(msg.message, tray::EVENT | TRAY_CLICK) {
+                let busy = worker.is_some() || mem_worker.is_some();
                 let action = match msg.lParam as u32 {
                     WM_LBUTTONUP => tray::SETTINGS,
-                    WM_RBUTTONUP => tray::menu(bar, worker.is_some()),
+                    WM_RBUTTONUP => tray::menu(bar, busy),
                     _ => continue,
                 };
                 if action == tray::EXIT {
@@ -262,15 +276,83 @@ pub fn run() {
                     if let Some(active) = &worker {
                         let _ = active.tx.send(Control::Cancel);
                     }
+                    if let Some(active) = &mem_worker {
+                        let _ = active.tx.send(Control::Cancel);
+                    }
                     continue;
                 }
-                if action == tray::SETTINGS && worker.is_none() {
+                if action == tray::SETTINGS && !busy {
                     ShowWindow(bar, SW_HIDE);
+                    ShowWindow(mem_win, SW_HIDE);
                     if IsWindowVisible(prefs) == 0 {
                         preferences::show(prefs)
                     } else {
                         SetForegroundWindow(prefs);
                     }
+                }
+                if action == tray::MEMORY && !busy {
+                    ShowWindow(bar, SW_HIDE);
+                    ShowWindow(prefs, SW_HIDE);
+                    if IsWindowVisible(mem_win) == 0 {
+                        memory::show(mem_win, &store::memory());
+                    } else {
+                        SetForegroundWindow(mem_win);
+                    }
+                }
+                continue;
+            }
+            if IsWindowVisible(mem_win) != 0 && msg.message == WM_KEYDOWN && msg.wParam == 27 {
+                PostMessageW(mem_win, CLICK, memory::BTN_CLOSE, 0);
+                continue;
+            }
+            if msg.message == CLICK && msg.hwnd == mem_win {
+                match msg.wParam {
+                    memory::BTN_CLOSE => {
+                        if let Some(active) = mem_worker.take() {
+                            let _ = active.tx.send(Control::Cancel);
+                        }
+                        mem_mode = 0;
+                        memory::set_phase(mem_win, 0);
+                        ShowWindow(mem_win, SW_HIDE);
+                        ShowWindow(bar, SW_SHOWNOACTIVATE);
+                        dirty = true;
+                    }
+                    memory::BTN_VOICE => {
+                        if let Some(active) = mem_worker.as_ref() {
+                            match mem_mode {
+                                1 | 3 | 4 => {
+                                    let _ = active.tx.send(Control::Cancel);
+                                    mem_mode = 4;
+                                    memory::set_phase(mem_win, mem_mode);
+                                    memory::set_status(mem_win, "正在取消…");
+                                }
+                                2 => {
+                                    let _ = active.tx.send(Control::Finish);
+                                    mem_mode = 3;
+                                    memory::set_phase(mem_win, mem_mode);
+                                    memory::set_status(mem_win, "正在整理并保存…");
+                                }
+                                _ => {}
+                            }
+                        } else if store::key().is_err() {
+                            ShowWindow(mem_win, SW_HIDE);
+                            preferences::show(prefs);
+                        } else {
+                            memory::set_status(mem_win, "正在连接语音管家…");
+                            match Worker::spawn_memory() {
+                                Ok(active) => {
+                                    mem_worker = Some(active);
+                                    mem_mode = 1;
+                                    memory::set_phase(mem_win, mem_mode);
+                                }
+                                Err(e) => {
+                                    memory::set_status(mem_win, e);
+                                    memory::set_phase(mem_win, 0);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -278,18 +360,21 @@ pub fn run() {
                 && msg.message == WM_KEYDOWN
                 && matches!(msg.wParam, 13 | 27)
             {
-                let id = GetDlgCtrlID(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus());
                 let action = if msg.wParam == 27 {
-                    100
-                } else if matches!(id, 11 | 100) {
-                    id
+                    preferences::CMD_CLOSE
                 } else {
-                    10
+                    preferences::CMD_SAVE
                 };
-                PostMessageW(prefs, CLICK, action as usize, 0);
+                PostMessageW(prefs, CLICK, action, 0);
                 continue;
             }
             if msg.message == CLICK && msg.hwnd == prefs {
+                if msg.wParam == preferences::CMD_MEMORY {
+                    SetWindowTextW(GetDlgItem(prefs, preferences::ID_KEY), w("").as_ptr());
+                    ShowWindow(prefs, SW_HIDE);
+                    memory::show(mem_win, &store::memory());
+                    continue;
+                }
                 match setup(prefs, msg.wParam) {
                     Ok(true) => {
                         status.clear();
@@ -347,6 +432,54 @@ pub fn run() {
                     ValidateRect(bar, null());
                     dirty = true
                 }
+                while let Some(ref active) = mem_worker {
+                    match active.rx.try_recv() {
+                        Ok(Update::Ready) => {
+                            if mem_mode == 1 {
+                                mem_mode = 2;
+                                memory::set_phase(mem_win, mem_mode);
+                                memory::set_status(
+                                    mem_win,
+                                    "请说话：新增、修改或删除词条与常用信息",
+                                );
+                            }
+                        }
+                        Ok(Update::Stopped) => {
+                            mem_mode = 3;
+                            memory::set_phase(mem_win, mem_mode);
+                        }
+                        Ok(Update::Level(n)) => {
+                            memory::push_level(mem_win, n);
+                        }
+                        Ok(Update::Status(s)) => {
+                            memory::set_status(mem_win, &s);
+                        }
+                        Ok(Update::MemoryChanged(book)) => {
+                            memory::set_book(mem_win, &book);
+                        }
+                        Ok(Update::Closed(s)) => {
+                            mem_worker = None;
+                            mem_mode = 0;
+                            memory::set_phase(mem_win, 0);
+                            memory::set_book(mem_win, &store::memory());
+                            if !s.is_empty() {
+                                memory::set_status(mem_win, &s);
+                            } else {
+                                memory::set_status(mem_win, "已结束语音管理");
+                            }
+                        }
+                        Err(stdchan::TryRecvError::Disconnected) => {
+                            mem_worker = None;
+                            mem_mode = 0;
+                            memory::set_phase(mem_win, 0);
+                            memory::set_status(mem_win, "连接中断");
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if msg.message == WM_TIMER {
+                    memory::tick_animation(mem_win);
+                }
                 if IsWindowVisible(bar) != 0 {
                     while let Some(ref active) = worker {
                         match active.rx.try_recv() {
@@ -364,6 +497,7 @@ pub fn run() {
                                 levels.rotate_left(1);
                                 levels[6] = n;
                             }
+                            Ok(Update::MemoryChanged(_)) => {}
                             Ok(Update::Closed(s)) => {
                                 tip_until = std::time::Instant::now() + Duration::from_secs(6);
                                 status = s;
@@ -511,11 +645,15 @@ pub fn run() {
             DispatchMessageW(&msg);
         }
         drop(worker);
+        drop(mem_worker);
         drop(tray_icon);
         drop(tip_surface);
         drop(surface);
         DestroyWindow(bar);
         DestroyWindow(prefs);
+        DestroyWindow(mem_win);
+        preferences::destroy_resources();
+        memory::destroy_resources();
         DeleteObject(font);
         CloseHandle(lock);
     }

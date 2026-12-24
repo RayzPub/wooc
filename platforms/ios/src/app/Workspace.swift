@@ -45,6 +45,7 @@ final class DraftPaneController: UIViewController, UITextViewDelegate, UIGesture
     let guide = UILabel()
     let wave = VoiceWave()
     let copyButton = UIButton(configuration: .tinted())
+    let memoryButton = UIButton(configuration: .plain())
     let settingsButton = UIButton(configuration: .plain())
     private let titleLabel = UILabel()
     private var guideHeight: NSLayoutConstraint?
@@ -58,6 +59,15 @@ final class DraftPaneController: UIViewController, UITextViewDelegate, UIGesture
         titleLabel.text = "wooc"
         titleLabel.font = .preferredFont(forTextStyle: .largeTitle)
         titleLabel.adjustsFontForContentSizeCategory = true
+        var memoryCfg = UIButton.Configuration.plain()
+        memoryCfg.title = "词库"
+        memoryCfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 4)
+        memoryButton.configuration = memoryCfg
+        memoryButton.accessibilityLabel = "词库与常用信息"
+        memoryButton.accessibilityIdentifier = "open-memory"
+        memoryButton.setContentHuggingPriority(.required, for: .horizontal)
+        memoryButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         var settings = UIButton.Configuration.plain()
         settings.title = "设置"
         settings.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 0)
@@ -66,13 +76,15 @@ final class DraftPaneController: UIViewController, UITextViewDelegate, UIGesture
         settingsButton.setContentHuggingPriority(.required, for: .horizontal)
         settingsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
+            memoryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            memoryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             settingsButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
             settingsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         ])
         copyButton.setTitle("复制", for: .normal)
         copyButton.isHidden = true
         copyButton.setContentHuggingPriority(.required, for: .horizontal)
-        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), copyButton, settingsButton])
+        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), copyButton, memoryButton, settingsButton])
         header.alignment = .center
         header.spacing = 8
         guide.numberOfLines = 2
@@ -166,6 +178,7 @@ final class DraftPaneController: UIViewController, UITextViewDelegate, UIGesture
         wave.caption.text = caption
         wave.accessibilityLabel = caption
         if phase != .listening { wave.level = 0 }
+        memoryButton.isHidden = !settingsEnabled
         settingsButton.isHidden = !settingsEnabled
         setCopyVisible(!text.isEmpty)
     }
