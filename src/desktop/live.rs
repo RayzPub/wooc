@@ -197,14 +197,38 @@ pub async fn session_with_mode(
     result.map_err(|_| "已达本轮时长上限，已强制断开")?
 }
 
-// Keep at most ~2 s (50 x 40 ms frames @ 24 kHz) while WS + session.started completes.
-const PREBUFFER_MAX_FRAMES: usize = 50;
+// Keep up to ~15 s (375 x 40 ms frames @ 24 kHz) while WS + session.started
+// completes so speech right after clicking the orb is never cut off on slow links.
+const PREBUFFER_MAX_FRAMES: usize = 375;
+const PREBUFFER_FLUSH_GROUP: usize = 10;
 
-fn push_prebuffer(buf: &mut VecDeque<Vec<u8>>, frame: Vec<u8>) {
-    if buf.len() >= PREBUFFER_MAX_FRAMES {
+fn push_prebuffer(buf: &mut VecDeque<Vec<u8>>, frame: Vec<u8>) -> bool {
+    let dropped = if buf.len() >= PREBUFFER_MAX_FRAMES {
         buf.pop_front();
-    }
+        true
+    } else {
+        false
+    };
     buf.push_back(frame);
+    dropped
+}
+
+fn coalesce_prebuffer(buf: &mut VecDeque<Vec<u8>>, group_size: usize) -> Vec<Vec<u8>> {
+    let step = group_size.max(1);
+    let mut chunks = Vec::with_capacity(buf.len().div_ceil(step));
+    while !buf.is_empty() {
+        let take = buf.len().min(step);
+        let mut combined = Vec::with_capacity(take * 1920);
+        for _ in 0..take {
+            if let Some(frame) = buf.pop_front() {
+                combined.extend_from_slice(&frame);
+            }
+        }
+        if !combined.is_empty() {
+            chunks.push(combined);
+        }
+    }
+    chunks
 }
 
 fn frame_level(data: &[u8]) -> i32 {
@@ -330,10 +354,12 @@ async fn stream(
         slog.log(format!("mic.start err=\"{e}\""));
         return Err(e);
     }
+    host.notify(Update::Status("连接中，可直接说话（已缓冲录音）".into()));
     slog.log("mic.start ok; ws.connect begin");
     let mut tick = interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut prebuffer = VecDeque::with_capacity(PREBUFFER_MAX_FRAMES);
+    let mut prebuf_dropped = 0usize;
     let mut finish_after_start = false;
     let mut ws = {
         let connect = timeout(Duration::from_secs(12), connect_async(req));
@@ -364,7 +390,12 @@ async fn stream(
                             return Err(net);
                         }
                     };
-                    slog.log(format!("ws.connect ok status={} prebuf_frames={}", resp.status(), prebuffer.len()));
+                    slog.log(format!(
+                        "ws.connect ok status={} prebuf_frames={} prebuf_dropped={}",
+                        resp.status(),
+                        prebuffer.len(),
+                        prebuf_dropped
+                    ));
                     break ws;
                 }
                 _ = tick.tick() => {
@@ -373,9 +404,11 @@ async fn stream(
                         return Err("焦点已变化，已停止");
                     }
                     if !finish_after_start {
-                        if let Some(data) = host.frame()? {
+                        while let Some(data) = host.frame()? {
                             host.notify(Update::Level(frame_level(&data)));
-                            push_prebuffer(&mut prebuffer, data);
+                            if push_prebuffer(&mut prebuffer, data) {
+                                prebuf_dropped += 1;
+                            }
                         }
                     }
                 }
@@ -464,9 +497,11 @@ async fn stream(
                         return Err("连接超时");
                     }
                     if !finish_after_start {
-                        if let Some(data) = host.frame()? {
+                        while let Some(data) = host.frame()? {
                             host.notify(Update::Level(frame_level(&data)));
-                            push_prebuffer(&mut prebuffer, data);
+                            if push_prebuffer(&mut prebuffer, data) {
+                                prebuf_dropped += 1;
+                            }
                         }
                     }
                     continue
@@ -565,14 +600,29 @@ async fn stream(
                         let now = Instant::now();
                         ending=ending::Ending::new(now,cfg.idle_secs);
                         last = now;
-                        let flushed = prebuffer.len();
-                        while let Some(pcm) = prebuffer.pop_front() {
-                            ending.audio(now, &pcm);
-                            send!(input_audio(&pcm));
+                        if !finish_after_start {
+                            while let Some(data) = host.frame()? {
+                                if push_prebuffer(&mut prebuffer, data) {
+                                    prebuf_dropped += 1;
+                                }
+                            }
                         }
-                        slog.log(format!("ws.recv session.started flushed_prebuf={flushed} deferred_finish={finish_after_start}"));
+                        let flushed = prebuffer.len();
+                        for frame in &prebuffer {
+                            ending.audio(now, frame);
+                        }
+                        let chunks = coalesce_prebuffer(&mut prebuffer, PREBUFFER_FLUSH_GROUP);
+                        let chunk_count = chunks.len();
+                        for chunk in chunks {
+                            send!(input_audio(&chunk));
+                        }
+                        slog.log(format!(
+                            "ws.recv session.started flushed_prebuf={flushed} chunks={chunk_count} dropped={prebuf_dropped} deferred_finish={finish_after_start}"
+                        ));
                         if finish_after_start {
                             finish = Some(now);
+                        } else {
+                            host.notify(Update::Status(String::new()));
                         }
                     }
                     "session.output_audio.delta" if started && playback=>{
@@ -894,12 +944,22 @@ fn strict_tools() {
 #[test]
 fn prebuffer_keeps_newest_frames() {
     let mut buf = VecDeque::new();
+    let mut dropped = 0;
     for i in 0..(PREBUFFER_MAX_FRAMES + 10) {
-        push_prebuffer(&mut buf, vec![i as u8]);
+        if push_prebuffer(&mut buf, vec![(i % 256) as u8]) {
+            dropped += 1;
+        }
     }
+    assert_eq!(dropped, 10);
     assert_eq!(buf.len(), PREBUFFER_MAX_FRAMES);
     assert_eq!(buf.front().unwrap(), &[10]);
-    assert_eq!(buf.back().unwrap(), &[(PREBUFFER_MAX_FRAMES + 9) as u8]);
+    let chunks = coalesce_prebuffer(&mut buf, 10);
+    assert!(buf.is_empty());
+    assert_eq!(chunks.len(), PREBUFFER_MAX_FRAMES.div_ceil(10));
+    assert_eq!(
+        chunks.iter().map(Vec::len).sum::<usize>(),
+        PREBUFFER_MAX_FRAMES
+    );
 }
 #[test]
 fn partial_json_string_streaming() {

@@ -38,12 +38,12 @@
 
 - **iOS 键盘模式固定关闭语音回复**：`WoocKeyboard` 通过隐藏 `WKWebView` 采集麦克风，播放语音回复会干扰 WebKit 音频路由并增加多余延迟与费用。因此 `Keyboard.swift` 启动会话时强制 `settings.playReplies = false`，向模型下发静默指令，仅以文字展示回复；设置中的「播放 Live 语音回复」仅对独立主应用和桌面端生效。
 - **iOS 主应用与键盘扩展仅通过共享钥匙串通信**：两个 target 共享 `keychain-access-groups`（`$(AppIdentifierPrefix)org.wooc.shared`），**未配置 App Group**。API Key 与 `LiveSettings` 统一走 `KeyStore` 共享钥匙串读写，不要擅自新增 App Group entitlement，以免导致现有真机描述文件签名失败。
-- **iOS 键盘收起体验**：主应用草稿区（`Workspace.swift`）需保持键盘工具栏「完成」按钮、点击空白收起、下拉交互收起；自定义键盘（`Keyboard.swift`）顶栏需保留「收起键盘」按钮。
+- **iOS 主应用语音优先与点词微调**：主应用（`Workspace.swift`）空状态不展示空白输入框，仅呈现语音引导与底部 `VoiceWave`（点击空白不唤起键盘）；有正文后切入只读预览卡片（带清空/复制操作栏），仅在点击正文中的词时才精准落光标唤起键盘并同步隐藏底部 `VoiceWave` 让位；通过 `application(_:shouldAllowExtensionPointIdentifier:)` 禁用主应用内的 `.keyboard` 扩展，确保微调时默认唤起系统原生键盘而非套娃唤起 `WoocKeyboard`；收起键盘（「完成」/点击外部/下拉）后回到预览态并恢复波形。自定义键盘（`Keyboard.swift`）顶栏需保留「收起键盘」按钮。
 - **iOS 键盘实时直写与防抖布局**：自定义键盘（`Keyboard.swift`）已对齐桌面端，直接通过 `UITextDocumentProxy` 实时写入目标输入框（无「草稿区 + 手动写入」按钮）；改口/改写/撤销时通过 `LiveTextPatch` 计算公共前缀，先用 `documentContextBeforeInput` 校验后缀匹配再局部 `deleteBackward()` + `insertText()`，光标变动时安全跳过并保持 `LiveDraft` 一致。主应用（`Workspace.swift`）与键盘状态栏均使用固定高度约束，流式状态（`听到 ·` / `整理 ·` / `助手 ·`）采用单行头部省略以消除换行抖动。
 - **iOS 键盘 100ms 音频分片适配**：桌面端与 iOS 主应用约 ~40ms/帧，键盘 `WebAudioSource` 为 100ms（2400 samples @ 24kHz）/帧。`LiveEnding` 的持续音量与底噪平滑需按采样数归一（`>= 2880 samples` ≈ 120ms），确保单次敲击不会误取消倒计时。
 - **收尾静音补发与快速收敛**：停麦进入收尾态后必须持续补发 24kHz 静音 PCM 帧触发服务端 VAD 截断；收尾阶段收到最后一次 `function_call` 写入后直接跳过第二轮 `response.item.create` / `response.create` 空转推理并在 0.25s 宽限后发送 `session.close` 结束（会话进行中的常规轮次仍须成对回传 `response.item.create` + `response.create` 以免服务端委派挂起）。
 - **灰字即时预览与流式上屏**：实时展示 `session.input_transcript.delta`（灰字 Ghost Text）与 `response.function_call_arguments.delta`（`append_text` 清洗后流式增量）；iOS 主应用与键盘直接在草稿区行内渲染灰字预览（复制/写入仅使用已定稿正文），桌面端展示在悬浮状态气泡中而不污染第三方输入框。
-- **启动建连与开麦并行预缓冲**：桌面端（`src/desktop/live.rs`）与 iOS 端（`LiveSession.swift`）均在发起 WebSocket 握手的同时启动麦克风并暂存最多 ~2 秒前置 PCM，待 `session.started` 到达后立即冲出；iOS 复用无痕 `URLSession`（保留 DNS/TLS 会话恢复），iOS 键盘扩展在出现时预热隐藏 `WKWebView`（不提前调用 `getUserMedia`），收起键盘时彻底销毁。
+- **启动建连与开麦并行预缓冲**：桌面端（`src/desktop/live.rs`）与 iOS 端（`LiveSession.swift`）均在点击后第一时间启动麦克风（Windows 先于 `Field::bind`）并暂存最多 ~15 秒前置 PCM（375 帧），待 `session.started` 到达后合并分块冲出；若未连上时用户已说完并点击结束，均保留缓冲录音待连上后自动冲出并收敛写入；iOS 复用无痕 `URLSession`（保留 DNS/TLS 会话恢复），iOS 键盘扩展在出现时预热隐藏 `WKWebView`（不提前调用 `getUserMedia`），收起键盘时彻底销毁。
 
 ## 4. 新增文件与提交前检查
 

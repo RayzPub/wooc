@@ -21,6 +21,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         workspace.draft.copyButton.addTarget(self, action: #selector(copyDraft), for: .touchUpInside)
         workspace.draft.memoryButton.addTarget(self, action: #selector(openMemory), for: .touchUpInside)
         workspace.draft.settingsButton.addTarget(self, action: #selector(configure), for: .touchUpInside)
+        workspace.draft.onClear = { [weak self] in
+            self?.prefix = ""
+            self?.committedDraft = ""
+        }
 #if DEBUG && WOOC_DEMO && !targetEnvironment(simulator)
         let permission = UIButton(configuration: .tinted())
         permission.setTitle("麦克风授权", for: .normal)
@@ -52,6 +56,22 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+    }
+
+    /// Force the native iOS keyboard inside the main app so tapping a word to
+    /// fine-tune never recursively opens the Wooc voice keyboard extension.
+    func application(
+        _ application: UIApplication,
+        shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier
+    ) -> Bool {
+#if DEBUG && WOOC_DEMO
+        return true
+#else
+        if extensionPointIdentifier == .keyboard {
+            return false
+        }
+        return true
+#endif
     }
 
     func makeRootViewController() -> UIViewController { workspace }

@@ -61,6 +61,7 @@ final class LiveSession {
     private var lastDelegationCompletedAt: TimeInterval = 0
     private var autoEnded = false
     private var sessionReady = false
+    private var finishAfterStart = false
     var active: Bool { sessionID != nil }
     private(set) var finishing = false
     private(set) var recording = false
@@ -98,7 +99,7 @@ final class LiveSession {
 
     var phase: VoiceWave.Phase {
         if !active { return .idle }
-        if finishing { return .finishing }
+        if finishing || finishAfterStart { return .finishing }
         if !recording { return .connecting }
         return .listening
     }
@@ -180,6 +181,7 @@ final class LiveSession {
         finishing = false
         recording = false
         sessionReady = false
+        finishAfterStart = false
         autoEnded = false
         delegationCompletedDuringFinish = false
         lastDelegationCompletedAt = 0
@@ -316,9 +318,11 @@ final class LiveSession {
                 switch event["type"] as? String {
                 case "session.started" where !sessionReady && !finishing:
                     sessionReady = true
-                    log("ws.recv session.started recording=\(recording)", flushNow: true)
+                    log("ws.recv session.started recording=\(recording) finishAfterStart=\(finishAfterStart)", flushNow: true)
                     startWriterIfReady(id)
-                    if recording {
+                    if finishAfterStart {
+                        await beginFinishing(auto: false, id: id)
+                    } else if recording {
                         let current = now()
                         lastActivity = current
                         ending = LiveEnding(now: current, idleSecs: settings.clampedIdleSecs)
@@ -522,7 +526,9 @@ final class LiveSession {
 
     private func prepareCapture(_ id: UUID) async {
         var streamContinuation: AsyncStream<Data>.Continuation?
-        let packets = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(60)) { sink in
+        // Buffer up to ~15 s of audio while WS + session.started completes so
+        // speech right after tapping the wave is never cut off on slow links.
+        let packets = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(375)) { sink in
             streamContinuation = sink
         }
         guard let sink = streamContinuation else {
@@ -574,7 +580,7 @@ final class LiveSession {
                 isMemoryMode ? "请说话：新增、修改或删除词条与常用信息" : "正在听写 · 说完请稍候"
             )
         } else {
-            update(draft.text, "麦克风已就绪，正在连接 · 可直接说话")
+            update(draft.text, "连接中，可直接说话（已缓冲录音）")
         }
     }
 
@@ -590,7 +596,7 @@ final class LiveSession {
                                          "audio": packet.base64EncodedString()], ws)
                 } catch { break }
             }
-            if let self, self.socket === ws, !Task.isCancelled, !self.finishing {
+            if let self, self.socket === ws, !Task.isCancelled, !self.finishing, !self.finishAfterStart {
                 self.stop("音频传输中断，请检查网络后重试")
             }
         }
@@ -602,7 +608,7 @@ final class LiveSession {
     }
 
     private func beginFinishing(auto: Bool, id: UUID) async {
-        guard sessionID == id, recording, sessionReady, !finishing else { return }
+        guard sessionID == id, (recording || finishAfterStart), sessionReady, !finishing else { return }
         finishing = true
         playbackEnabled = false
         autoEnded = auto
@@ -610,8 +616,19 @@ final class LiveSession {
         lastDelegationCompletedAt = 0
         let current = now()
         finishStartedAt = current
-        log("beginFinishing auto=\(auto) pendingDel=\(hasPendingDelegations)", flushNow: true)
-        stopAudio()
+        log("beginFinishing auto=\(auto) finishAfterStart=\(finishAfterStart) pendingDel=\(hasPendingDelegations)", flushNow: true)
+        if finishAfterStart {
+            // Let writer flush any remaining prebuffered audio before silence frames.
+            audioSink?.finish()
+            audioSink = nil
+            await writer?.value
+            writer = nil
+            audio.stop()
+            recording = false
+            levelChanged(0)
+        } else {
+            stopAudio()
+        }
         if auto && !hasPendingDelegations && current - lastActivity >= 2.5 {
             await closeGracefully(isMemoryMode ? "已自动结束语音管理" : "已自动结束本轮口述")
             return
@@ -648,7 +665,20 @@ final class LiveSession {
 
     func finish() {
         guard let id = sessionID, recording, !finishing else { stop("已结束"); return }
-        guard sessionReady else { stop("已取消"); return }
+        guard sessionReady else {
+            // Stop recording but keep buffered audio until session.started flushes it.
+            finishAfterStart = true
+            audioTask?.cancel()
+            audioTask = nil
+            audio.stop()
+            recording = false
+            levelChanged(0)
+            audioSink?.finish()
+            audioSink = nil
+            log("finish deferred until session.started", flushNow: true)
+            update(draft.text, "连接中，已保留刚才的录音，连上后自动写入…")
+            return
+        }
         Task { [weak self] in
             await self?.beginFinishing(auto: false, id: id)
         }
@@ -683,6 +713,7 @@ final class LiveSession {
         sessionID = nil
         sessionStartedAt = 0
         sessionReady = false
+        finishAfterStart = false
         monitorTask?.cancel()
         monitorTask = nil
         silenceTask?.cancel()

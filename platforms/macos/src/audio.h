@@ -2,10 +2,11 @@
 #import <pthread.h>
 #import <stdatomic.h>
 
-// A bounded queue: never silently drop speech if the network falls behind.
+// A bounded 4 s ring queue (100 x 40 ms): tolerates connection bursts without dropping speech.
+#define DV_MIC_RING_FRAMES 100
 static AudioQueueRef mic;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t frames[25][1920];
+static uint8_t frames[DV_MIC_RING_FRAMES][1920];
 static unsigned head, count, partial;
 static bool failed;
 
@@ -15,9 +16,9 @@ static void capture(void *ctx, AudioQueueRef queue, AudioQueueBufferRef buffer,
     pthread_mutex_lock(&lock);
     const uint8_t *src = buffer->mAudioData;
     size_t left = buffer->mAudioDataByteSize;
-    while (left && count < 25) {
+    while (left && count < DV_MIC_RING_FRAMES) {
         size_t n = MIN(left, sizeof frames[0] - partial);
-        memcpy(frames[(head + count) % 25] + partial, src, n);
+        memcpy(frames[(head + count) % DV_MIC_RING_FRAMES] + partial, src, n);
         src += n;
         left -= n;
         partial += n;
@@ -41,7 +42,7 @@ int dv_frame(uint8_t *out, size_t capacity) {
     if (failed || capacity < sizeof frames[0]) result = -1;
     else if (count) {
         memcpy(out, frames[head], sizeof frames[0]);
-        head = (head + 1) % 25;
+        head = (head + 1) % DV_MIC_RING_FRAMES;
         count--;
         result = sizeof frames[0];
     }

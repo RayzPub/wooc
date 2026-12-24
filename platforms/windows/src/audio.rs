@@ -122,7 +122,7 @@ impl Mic {
                 buffers: Vec::new(),
                 index: 0,
             };
-            for _ in 0..16 {
+            for _ in 0..32 {
                 let mut data = Box::new([0; 1920]);
                 let mut h = Box::new(WAVEHDR {
                     lpData: data.as_mut_ptr(),

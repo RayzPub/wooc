@@ -37,7 +37,9 @@ impl Host for Desktop {
         let _ = self.tx.send(u);
     }
     fn start(&mut self) -> Result<()> {
-        self.mic = Some(audio::Mic::start()?);
+        if self.mic.is_none() {
+            self.mic = Some(audio::Mic::start()?);
+        }
         self.notify(Update::Ready);
         Ok(())
     }
@@ -69,7 +71,9 @@ impl Host for MemoryHost {
         let _ = self.tx.send(u);
     }
     fn start(&mut self) -> Result<()> {
-        self.mic = Some(audio::Mic::start()?);
+        if self.mic.is_none() {
+            self.mic = Some(audio::Mic::start()?);
+        }
         self.notify(Update::Ready);
         Ok(())
     }
@@ -174,6 +178,10 @@ impl Worker {
         std::thread::spawn(move || {
             use windows::Win32::System::Com::*;
             let result = (|| -> Result<&'static str> {
+                // Open the microphone immediately before COM / UIA Field::bind / store I/O
+                // so speech starting right after clicking the orb is captured without gap.
+                let mic = audio::Mic::start()?;
+                let _ = events.send(Update::Ready);
                 unsafe {
                     CoInitializeEx(None, COINIT_MULTITHREADED)
                         .ok()
@@ -202,7 +210,7 @@ impl Worker {
                 let mut host = Desktop {
                     field,
                     tx: events.clone(),
-                    mic: None,
+                    mic: Some(mic),
                 };
                 let key = store::key()?;
                 run_session(&mut host, key, cfg, memory, categories, controls)
@@ -225,6 +233,8 @@ impl Worker {
         std::thread::spawn(move || {
             use windows::Win32::System::Com::*;
             let result = (|| -> Result<&'static str> {
+                let mic = audio::Mic::start()?;
+                let _ = events.send(Update::Ready);
                 unsafe {
                     CoInitializeEx(None, COINIT_MULTITHREADED)
                         .ok()
@@ -242,7 +252,7 @@ impl Worker {
                 log::set_enabled(cfg.debug_log);
                 let mut host = MemoryHost {
                     tx: events.clone(),
-                    mic: None,
+                    mic: Some(mic),
                 };
                 run_memory_session(&mut host, key, cfg, memory, controls)
             })();
